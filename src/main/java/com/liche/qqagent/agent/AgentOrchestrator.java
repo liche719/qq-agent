@@ -746,21 +746,22 @@ public class AgentOrchestrator {
             // 2026-11-04：上一轮被打断（重启/崩溃）时，留了一条"他在做什么"的标记。
             // 拼进摘要里，模型才可能在他说「继续」时接得上；否则它会顺着系统提示词念规则。
             String inflight = turnInflightStore == null ? null : turnInflightStore.takeStale(userId);
+            // ⚠️ 2026-11-11 修：中断提示必须**并进同一条 summary**，不能单独插一条。
+            // 两条相邻 summary 会让下游组装请求时抛
+            // "Expecting single text content, but got: [TextContent{...}, TextContent{...}]"，整轮直接失败。
+            String inflightNote = inflight == null ? ""
+                    : "<上一轮中断>\n" + inflight
+                    + "他如果说「继续」，指的就是这件事；不确定就先问一句，**不要复述你自己的规则**。\n</上一轮中断>\n";
             List<ContextTurn> merged = new java.util.ArrayList<>();
-            if (inflight != null) {
-                merged.add(new ContextTurn("summary",
-                        "<上一轮中断>\n" + inflight
-                                + "他如果说「继续」，指的就是这件事；不确定就先问一句，**不要复述你自己的规则**。\n</上一轮中断>"));
-            }
             if (state == null || state.isBlank()) {
                 // 没有 STATE 就明确说"更早的没有记录"——不然模型会假装记得（2026-11-01）
                 merged.add(new ContextTurn("summary",
-                        "<前情摘要>\n（更早的对话没有摘要记录，只知道下面这段最近对话。）\n</前情摘要>"));
+                        inflightNote + "<前情摘要>\n（更早的对话没有摘要记录，只知道下面这段最近对话。）\n</前情摘要>"));
                 merged.addAll(kept);
                 return merged;
             }
             merged.add(new ContextTurn("summary",
-                    "<前情摘要>\n（这是更早对话的状态记录，之后发生的事以最近这段对话为准）\n"
+                    inflightNote + "<前情摘要>\n（这是更早对话的状态记录，之后发生的事以最近这段对话为准）\n"
                             + state + "\n</前情摘要>"));
             merged.addAll(kept);
             return merged;
