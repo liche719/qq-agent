@@ -141,6 +141,28 @@
                     <parameters>true</parameters>
                 </configuration>
             </plugin>
+            <!--
+                测试固定跑在应用时区上（2026-12-12 补）。
+
+                为什么要写死：好几个用例用 LocalDateTime.now() 造"一小时后"的提醒，
+                而服务层按 ${app.time-zone}（默认 Asia/Shanghai）判断是否过期。
+                本地机器正好是 Asia/Shanghai 所以一直绿，CI runner 是 UTC ——
+                同一个"一小时后"在服务层看来已经过去 7 小时，于是被判 EXPIRED、
+                既不推送也不 deleteJob。这不是业务 bug，是测试依赖了宿主机时区。
+                应用启动时本来就会 pin 时区（QqAgentApplication.pinDefaultTimeZone），
+                测试也 pin 上，行为才和线上一致。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <user.timezone>Asia/Shanghai</user.timezone>
+                        <user.language>zh</user.language>
+                        <user.country>CN</user.country>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
                     <plugin>
                 <groupId>org.jacoco</groupId>
                 <artifactId>jacoco-maven-plugin</artifactId>
