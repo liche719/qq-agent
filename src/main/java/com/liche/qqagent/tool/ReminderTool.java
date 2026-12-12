@@ -47,7 +47,8 @@ public class ReminderTool implements AgentToolProvider {
         return toToolResult(reminderService.cancelResult(requireCurrentUser(), reminderId));
     }
 
-    @Tool(value = "改一个已有提醒的时间：先建新的、成功后再取消旧的，不会出现空窗。id 从 listReminders 拿。")
+    @Tool(value = "改一个已有提醒的时间（他说「改成/换到/调整到几点」时用它）：内部先建新的、成功后再取消旧的，不会出现空窗。"
+            + "先用 listReminders 拿到 id，**不要先 cancel 再重建**。")
     // 不要声明 requiresConfirmation：它的校验依赖 confirmationParameter，而本方法没有任何令牌参数，
     // 写了等于挂一道永不生效的门（策略层对外声称 HIGH + 需确认，实现里零强制）。真实防线是工具描述 +
     // 系统提示词"改动前先复述给用户确认"，以及 service 侧的"新提醒成功落库后才取消旧的"。
@@ -59,7 +60,7 @@ public class ReminderTool implements AgentToolProvider {
         return toToolResult(reminderService.replaceFromParsed(parsed, requireCurrentUser(), reminderId));
     }
 
-    @Tool(value = "查提醒的真实状态（已推送/已过期/已取消/待执行）。他问「提醒过吗」「是不是没设」时用。")
+    @Tool(value = "查提醒的真实状态（已推送/已过期/已取消/待执行）。他问「提醒过吗」「有没有收到」「是不是没设」时用，**不要凭对话猜**。")
     public String getReminderStatus() {
         return reminderService.listRecentStatusText(requireCurrentUser());
     }

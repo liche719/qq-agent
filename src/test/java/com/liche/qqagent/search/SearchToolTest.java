@@ -13,20 +13,25 @@ import static org.mockito.Mockito.when;
 class SearchToolTest {
 
     @Test
-    void limitsResultsToConfiguredMaximumOfTen() {
+    void searchWithoutCountUsesTheDefaultOfSix() {
         SearxngClient client = mock(SearxngClient.class);
+        // 第二个参数是 timeoutSeconds（不是条数）：SearXNG 兜底路径传的是超时
         when(client.search("query", 10, null)).thenReturn(hits(12));
         SearchTool tool = new SearchTool(client, mock(WebPageTool.class), mock(ToolStatusService.class), 10, 10, 0, 1200, "Asia/Shanghai");
 
         String result = tool.searchWeb("query");
 
-        assertEquals(10, result.lines().filter(line -> line.matches("\\d+\\. .*" )).count());
+        // 2026-10-27 起工具描述与实现都把"不指定条数"的默认值改成 6（原来 10），
+        // 所以传 12 条命中只应渲染 6 条
+        assertEquals(6, result.lines().filter(line -> line.matches("\\d+\\. .*" )).count());
     }
 
     @Test
     void verifiedSearchClearlySeparatesCandidatesFromVerifiedFacts() {
         SearxngClient client = mock(SearxngClient.class);
-        when(client.search("policy 2026年9月", 10, "year")).thenReturn(hits(3));
+        // searchVerifiedWeb 会把「当前年月」拼进查询（每年每月都变），所以按前缀匹配而不是写死月份
+        when(client.search(org.mockito.ArgumentMatchers.startsWith("policy "), org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.eq("year"))).thenReturn(hits(3));
         SearchTool tool = new SearchTool(client, mock(WebPageTool.class), mock(ToolStatusService.class), 10, 10, 0, 1200, "Asia/Shanghai");
 
         String result = tool.searchVerifiedWeb("policy");

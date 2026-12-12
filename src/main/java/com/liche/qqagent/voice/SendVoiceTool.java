@@ -55,7 +55,8 @@ public class SendVoiceTool implements AgentToolProvider {
         this.auditSink = auditSink.getIfAvailable();
     }
 
-    @Tool(value = "把一句话念出来发语音。他说「说一句/念出来」，或这句话用声音更合适时用。语音就是回复，发完别再补一篇文字。")
+    @Tool(value = "把一句话念出来发语音。他说「说一句/念出来」，或这句话用声音更合适时用。语音就是回复，发完别再补一篇文字。"
+            + "**默认调用即发**：他说「先发/马上发」立刻发，别说稍后；只有他说「最后再发」才传 atEnd，不确定就别延后。")
     @ToolExecutionPolicy(ToolExecutionClass.SLOW_EXTERNAL)
     public ToolBusinessResult sendVoice(
             @dev.langchain4j.agent.tool.P("要念出来的那一两句话") String text,

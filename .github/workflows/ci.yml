@@ -1,0 +1,44 @@
+name: ci
+
+# 只跑测试，不部署（部署在 deploy-remote.yml 里，只有 push main 才触发）。
+#
+# 为什么单独一个工作流：原来仓库里**没有 CI**，"测试是绿的"只存在于本地某次 `mvn test`
+# 的记忆里。而这一轮修掉的 15 个失败用例里有 3 个是真 bug——如果早有一条 CI，
+# 它们不会在主干上躺一个多月（2026-12-12）。
+on:
+  push:
+    branches: [main, next]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: mvn test
+        # -B：非交互；-ntp：不刷下载进度；--fail-at-end 让一次跑出全部失败，
+        # 而不是第一个模块炸了就停——排障时一次看全更省时间。
+        run: mvn -B -ntp --fail-at-end test
+
+      - name: 汇总报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/*.txt
+          retention-days: 7
+          if-no-files-found: ignore

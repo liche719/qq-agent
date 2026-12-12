@@ -29,7 +29,8 @@ public class MediaMemoryTool implements com.liche.qqagent.tool.AgentToolProvider
         this.maxFilesPerTask = Math.max(1, Math.min(50, maxFilesPerTask));
     }
 
-    @Tool(value = "保存他刚发的图片/文件（**未来还会用到**才存）。先 inspectRecentUnstoredMedia 取得引用。")
+    @Tool(value = "保存他刚发的图片/文件（**未来还会用到**才存；临时、低价值、重复、用途不明的不存）。"
+            + "先 inspectRecentUnstoredMedia 取得引用。媒体仅限当前用户。")
     @com.liche.qqagent.tool.NonIdempotentTool
     public String saveImportantMedia(int mediaIndex, String fileName, String summary, String importanceReason) {
         String userId = requireCurrentUser();
@@ -53,7 +54,8 @@ public class MediaMemoryTool implements com.liche.qqagent.tool.AgentToolProvider
         return mediaContext.inspectRecentUnstoredMedia(userReference);
     }
 
-    @Tool(value = "按文件名/摘要/内容找他保存过的资料；query 留空列最近。**先拿到 mediaId 再 readStoredMedia**。")
+    @Tool(value = "按文件名/摘要/内容找他保存过的资料；query 留空列最近。**先拿到 mediaId 再 readStoredMedia**。"
+            + "选中后在正文说明是哪个文件；多个候选分不清就先问，别默默猜、也别发错版本。")
     public String listStoredMedia(String query) {
         return storageService.list(requireCurrentUser(), query);
     }

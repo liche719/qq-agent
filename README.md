@@ -23,10 +23,11 @@
 | --- | --- |
 | 工具 | **65 个（21 类）**，默认只下发 35 个，缺了按需解锁 |
 | 记忆 | **三层**：原文证据 / 派生画像 / 槽位事实；记忆评测 **28/28** |
-| Agent 评测 | **19/19**（含任务级多轮：建提醒 → 读回 → 取消 → 校验落库为 0） |
+| Agent 评测 | **25/25**（工具选择 + 多轮连续性 + 任务级落库断言；评测走线上同一条工具装配路径） |
 | 首字延迟 | **9.1s → 2.6s**（首跳思考档位 high → medium） |
 | 单轮成本 | 硬上限 **0.3 元**；每次调用落 `llm_call_audit`（场景 / token / 命中 / 费用） |
 | 运行 | 单实例线上 · 每日 03:00 自动备份 · 推送即部署 + 部署后自检 |
+| 自动化测试 | **377 个用例 0 失败**（`mvn test`，GitHub Actions `ci.yml` 每次 push 跑） |
 
 ## 它解决什么问题
 
@@ -135,6 +136,7 @@ java -jar "target\qq-agent-0.0.1-SNAPSHOT.jar"
 | 运维告警 | `alert/` | 60 秒巡检，只在"新出现问题或恢复"时推 QQ |
 | 备份 | `backup/` | 每天 03:00 一个 zip + 媒体按 sha256 共享存一份 |
 | 搜索 | `search/` | DeepSeek 搜索优先（每账号每天 30 次），超了落自托管 SearXNG |
+| 设备能力节点 | `device/` | 让 Agent 在机主自己电脑上做受限的事（第一版只读：列目录 / 读文本文件）；节点离线时工具**不下发**，不会留一个注定超时的工具在列表里 |
 
 ## 技术栈
 
@@ -160,6 +162,7 @@ src/main/java/com/liche/qqagent
 ├── command/      # 中文/斜杠指令解析与处理器
 ├── config/       # LLM 配置、场景档位、线程池、策略
 ├── controller/   # 面板 REST、模拟器、健康检查
+├── device/       # 设备能力节点：注册 / 长轮询中转 / 只读工具 / 离线即不下发
 ├── document/     # PDF / DOCX 文本提取
 ├── interview/    # 面试陪练
 ├── media/        # 媒体授权、长期存储、检索、审阅删除
@@ -192,6 +195,10 @@ src/main/java/com/liche/qqagent
 | 记忆提取：触发、窗口、成本、信任分级 | [`docs/memory-extraction.md`](docs/memory-extraction.md) |
 | LLM 调用档位与思考强度实测 | [`docs/llm-call-modes.md`](docs/llm-call-modes.md) |
 | 评测怎么跑 | [`docs/eval.md`](docs/eval.md) |
+| 系统工程报告（4 个专题的前因后果与数据） | [`docs/technical-report-2026-12.md`](docs/technical-report-2026-12.md) |
+| 系统提示词审计：33 条 → 5 组，实测分数对比 | [`docs/prompt-rules-audit.md`](docs/prompt-rules-audit.md) |
+| 记忆体检：僵尸记忆 / 槽位冲突 / token 曲线怎么读 | [`docs/memory-audit.md`](docs/memory-audit.md) |
+| 设备能力节点怎么部署 | [`tools/device-node/README.md`](tools/device-node/README.md) |
 | 给 AI 编码代理的项目记忆 | [`AGENTS.md`](AGENTS.md) |
 
 ## 已知限制

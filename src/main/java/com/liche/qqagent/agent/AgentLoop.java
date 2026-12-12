@@ -67,6 +67,9 @@ public class AgentLoop {
     private static final int DEFAULT_STREAM_CHUNK_CHARS = 24;
     private static final long DEFAULT_STREAM_CHUNK_DELAY_MILLIS = 120;
     private static final String DEFAULT_IMAGE_USER_AGENT = "Mozilla/5.0 (compatible; WechatAgent/1.0)";
+    /** 披露标题下面的列表项（- xxx / * xxx / 1. xxx）；跟着标题一起删（2026-12-12） */
+    private static final Pattern MODEL_TOOL_DISCLOSURE_ITEM = Pattern.compile("^(?:[-*•+]|\\d+[.)])\\s+.*");
+
     private static final Pattern MODEL_TOOL_DISCLOSURE_LINE = Pattern.compile(
             "^(?:>\\s*)?(?:#{1,6}\\s*)?(?:[_*`]{1,3}\\s*)?(?:【\\s*)?(?:工具调用(?:说明|详情|情况)?|调用工具)(?:\\s*】)?(?:[_*`]{1,3})?(?:\\s*[:：].*)?\\s*$",
             Pattern.CASE_INSENSITIVE);
@@ -229,6 +232,9 @@ public class AgentLoop {
     private final ConversationMemoryService conversationMemoryService;
     /** 按用户状态裁剪工具集 */
     private final ToolSetTrimmer toolSetTrimmer;
+    /** 工具装配（2026-12-11）：与评测共用同一份实现，避免"评测测的不是线上" */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ToolsetAssembler toolsetAssembler;
     /** 插件式提示词段落（自主模块的「我自己那侧」等）。没有任何实现时为空，输出与从前逐字节一致 */
     private final ObjectProvider<PromptSectionProvider> promptSectionProviders;
 
@@ -684,55 +690,20 @@ public class AgentLoop {
         return fallbackReply(failedTools, successfulTools, toolResults, sink);
     }
 
-    /** 按模块自己声明的规则裁剪工具集（2026-10-09 起只剩这一件事，考试那套关键词裁剪已删除） */
+    /**
+     * 按模块自己声明的规则裁剪工具集。
+     *
+     * <p><b>2026-12-11 起实现搬进 {@link ToolsetAssembler}</b>：原来这段逻辑只存在于这里，
+     * 评测（{@code AgentEvalService}）复刻不出来，只好拿全量工具去测——量不到渐进披露、
+     * 作用域和可见性规则，等于用一把量不到改动效果的尺子改提示词。现在两边共用同一份实现。
+     */
     private List<ToolSpecification> trimmedSpecifications(String userId, TurnScope scope) {
-        List<ToolSpecification> all = toolRegistry.specificationsOf(scope);
-        List<ToolSpecification> visible = all;
-        // 渐进式披露（2026-10-22）：普通对话只发核心工具，63 个 schema 约 5–6k token，
-        // 砍掉一半能让第一跳快不少；缺工具时模型调 discoverTools 解锁。
-        // 作用域调用（"它自己的时间"）不裁：那边本来就只有一小撮工具。
-        boolean scoped = scope != null && scope.isScoped();
-        if (progressiveTools && !scoped) {
-            java.util.Map<String, String> providerByName = new java.util.HashMap<>();
-            for (ToolRegistry.ToolMeta meta : toolRegistry.allMetadata()) {
-                providerByName.put(meta.name(), meta.providerClass());
-            }
-            visible = all.stream()
-                    .filter(spec -> com.liche.qqagent.tool.ToolCatalog
-                            .isCore(providerByName.get(spec.name())))
-                    .toList();
-            log.info("渐进式工具：本轮带 {} 个 / 共 {} 个（其余用 discoverTools 解锁）",
-                    visible.size(), all.size());
+        if (toolsetAssembler != null) {
+            return toolsetAssembler.assemble(userId, scope);
         }
-        // 自主模块关掉后，连工具都不给它看（2026-10-24）
-        if (selfSwitch != null && !selfSwitch.enabled()) {
-            java.util.Set<String> selfProviders = java.util.Set.of(
-                    "AgentSelfTool", "AgentQuestTool", "AgentSeedTool", "SelfWorkspaceTool", "SelfSpeakTool");
-            java.util.Map<String, String> providerByName = new java.util.HashMap<>();
-            for (ToolRegistry.ToolMeta meta : toolRegistry.allMetadata()) {
-                providerByName.put(meta.name(), meta.providerClass());
-            }
-            visible = visible.stream()
-                    .filter(spec -> !selfProviders.contains(providerByName.get(spec.name())))
-                    .toList();
-        }
-        List<ToolSpecification> base = toolSetTrimmer == null ? visible : toolSetTrimmer.trim(visible, userId).specifications();
-        // 本轮通过 discoverTools 解锁的工具并进来（同一轮立即可用）
-        var unlocked = com.liche.qqagent.tool.ToolDiscovery.unlocked();
-        if (unlocked.isEmpty()) {
-            return base;
-        }
-        java.util.Set<String> names = new java.util.LinkedHashSet<>();
-        List<ToolSpecification> merged = new ArrayList<>(base);
-        for (ToolSpecification spec : base) {
-            names.add(spec.name());
-        }
-        for (ToolSpecification spec : all) {
-            if (unlocked.contains(spec.name()) && names.add(spec.name())) {
-                merged.add(spec);
-            }
-        }
-        return merged;
+        // 只有手工 new 出来的测试实例会走到这里（Spring 容器里一定有 assembler）。
+        // 这里**不复制**裁剪逻辑——两处实现必然漂移，那正是这次重构要消掉的东西。
+        return toolRegistry.specificationsOf(scope);
     }
 
     /** 升档后允许更多工具轮：判断放在循环里，所以升档当轮立即生效 */
@@ -1338,6 +1309,8 @@ public class AgentLoop {
         if (reply == null || reply.isBlank() || failedTools == null || failedTools.isEmpty()) {
             return reply;
         }
+        Map<String, String> names = displayNames == null
+                ? AgentPolicyProperties.defaultToolDisplayNames() : displayNames;
         StringBuilder notice = new StringBuilder("⚠️ 工具调用未完成：");
         boolean hasDetails = false;
         for (Map.Entry<String, ToolExecutionOutcome> entry : failedTools.entrySet()) {
@@ -1352,8 +1325,9 @@ public class AgentLoop {
             if (hasDetails) {
                 notice.append("；");
             }
-            String displayName = displayNames == null
-                    ? entry.getKey() : displayNames.getOrDefault(entry.getKey(), entry.getKey());
+            // null 不等于"没有中文名"：调用方传 null 时退回默认映射，否则用户会看到
+            // readWebPage 这种内部名字（2026-12-12 修：和两参重载的语义统一）
+            String displayName = names.getOrDefault(entry.getKey(), entry.getKey());
             notice.append(displayName);
             if (outcome.status() == com.liche.qqagent.tool.ToolExecutionStatus.PARTIALLY_SUCCEEDED) {
                 notice.append("部分完成");
@@ -1400,11 +1374,27 @@ public class AgentLoop {
         String normalized = reply.replace("\r\n", "\n");
         String[] lines = normalized.split("\n", -1);
         boolean stripped = false;
+        // 披露标题后面通常跟一串列表项（- 调用了搜索工具 / - 已读取结果）。只删标题会留下一串
+        // 没有主语的碎行，所以标题之后的连续列表项一起吃掉；遇到空行或正文就停——
+        // 这是"不能从标题直接截断"那条教训的折中（2026-12-12）。
+        boolean skippingList = false;
         StringBuilder kept = new StringBuilder();
         for (String line : lines) {
-            if (MODEL_TOOL_DISCLOSURE_LINE.matcher(line.trim()).matches()) {
+            String trimmed = line.trim();
+            if (MODEL_TOOL_DISCLOSURE_LINE.matcher(trimmed).matches()) {
                 stripped = true;
+                skippingList = true;
                 continue;
+            }
+            if (skippingList) {
+                if (trimmed.isEmpty()) {
+                    skippingList = false;
+                    continue;
+                }
+                if (MODEL_TOOL_DISCLOSURE_ITEM.matcher(trimmed).matches()) {
+                    continue;
+                }
+                skippingList = false;
             }
             if (kept.length() > 0) {
                 kept.append('\n');

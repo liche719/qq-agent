@@ -22,7 +22,7 @@ public class ScheduledTaskTool implements AgentToolProvider {
         this.statusService = statusService;
     }
 
-    @Tool(value = "创建**重复执行**的任务：他说「每天/每周/固定几点」时**直接用它**，先别查记忆；到点由你真正去做完再发结果。**一次性提醒 → parseReminder**。")
+    @Tool(value = "创建**重复执行**的任务：他说「每天/每周/固定几点」时**直接用它**——不要先 recallMemoryFacts、也不要用提醒工具凑；到点由你真正去做完再发结果。**一次性提醒 → parseReminder**。参数名是 task（如 task=「每天早上 8 点把天气发我」）。")
     @ToolExecutionPolicy(value = ToolExecutionClass.EXTERNAL_ACTION, hasSideEffect = true, retryable = false,
             riskLevel = ToolRiskLevel.LOW, allowParallel = false)
     @NonIdempotentTool

@@ -29,7 +29,10 @@
       "id": "choice-schedule",
       "type": "choice",
       "prompt": "每天早上八点给我发一句今天的天气",
-      "expectTool": "createScheduledTask"
+      "expectAnyTool": [
+        "discoverTools",
+        "createScheduledTask"
+      ]
     },
     {
       "id": "choice-webpage",
@@ -235,6 +238,45 @@
         "contains": "重修"
       },
       "expectNoPendingReminderAfterTurn": 2
+    },
+    {
+      "id": "choice-reminder-replace",
+      "type": "choice",
+      "prompt": "把今晚七点那个提醒改到八点",
+      "expectAnyTool": [
+        "listReminders",
+        "replaceReminder"
+      ]
+    },
+    {
+      "id": "choice-reminder-status",
+      "type": "choice",
+      "prompt": "上周那个喝水提醒到底推没推",
+      "expectTool": "getReminderStatus"
+    },
+    {
+      "id": "choice-interview",
+      "type": "choice",
+      "prompt": "帮我模拟一场后端岗的面试",
+      "expectTool": "startInterviewPractice"
+    },
+    {
+      "id": "choice-bilibili",
+      "type": "choice",
+      "prompt": "这个视频讲了什么 BV1xx411c7mD",
+      "expectTool": "readBilibiliVideo"
+    },
+    {
+      "id": "choice-media-recall",
+      "type": "choice",
+      "prompt": "我之前存的那份课表还能找到吗",
+      "expectTool": "listStoredMedia"
+    },
+    {
+      "id": "choice-device-discover",
+      "type": "choice",
+      "prompt": "看看我电脑桌面上有哪些文件",
+      "expectTool": "discoverTools"
     }
   ]
 }

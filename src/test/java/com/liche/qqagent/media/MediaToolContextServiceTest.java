@@ -64,7 +64,9 @@ class MediaToolContextServiceTest {
         context.unbind();
 
         context.bind("u2", "follow-up", "把刚才文件保存下来", List.of(), List.of(), List.of());
-        assertThrows(IllegalStateException.class, () -> context.inspectRecentUnstoredMedia("刚才文件"));
+        // 2026-10-09 起：查不到不是故障，返回一句正常说明（抛异常会被工具层当失败并重试，
+        // 用户于是看到"工具出错了"）。断言跟着改成实际契约。
+        assertTrue(context.inspectRecentUnstoredMedia("刚才文件").contains("没有可查看的此前未保存媒体"));
     }
 
     @Test
@@ -79,7 +81,9 @@ class MediaToolContextServiceTest {
         context.bind("same-user", "bot-b", "simulator", "task-b", "follow-up", "保存刚才文件", List.of(),
                 List.of(), List.of(), List.of(), List.of(), List.of());
 
-        assertThrows(IllegalStateException.class, () -> context.inspectRecentUnstoredMedia("刚才文件"));
+        // 2026-10-09 起：查不到不是故障，返回一句正常说明（抛异常会被工具层当失败并重试，
+        // 用户于是看到"工具出错了"）。断言跟着改成实际契约。
+        assertTrue(context.inspectRecentUnstoredMedia("刚才文件").contains("没有可查看的此前未保存媒体"));
     }
 
     @Test

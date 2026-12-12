@@ -9,15 +9,41 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class AdminAccessFilterTest {
 
+    /**
+     * 生产模式（require-key=true）：**密钥是唯一凭据**，回环也不例外。
+     *
+     * <p>这条原来把两种模式混在一个用例里断言（非白名单 IP 要 403、回环不带密钥要 401），
+     * 但 403 只在"没要求密钥的本地模式"下才有意义，两种模式不可能同时成立——2026-12-12 拆开。
+     */
     @Test
-    void dashboardRequiresBothAllowedIpAndKey() throws Exception {
+    void keyModeRequiresTheKeyEvenFromLoopback() throws Exception {
         ManagementAccessProperties properties = new ManagementAccessProperties();
+        properties.setRequireKey(true);
         properties.setAdminApiKey("expected-key");
         AdminAccessFilter filter = new AdminAccessFilter(properties);
-        assertEquals(403, dashboardStatus(filter, "192.168.1.50", "expected-key"));
         assertEquals(401, dashboardStatus(filter, "127.0.0.1", null));
         assertEquals(200, dashboardStatus(filter, "127.0.0.1", "expected-key"));
+        assertEquals(401, dashboardStatus(filter, "192.168.1.50", null));
+        assertEquals(200, dashboardStatus(filter, "192.168.1.50", "expected-key"));
         assertEquals(200, dashboardStatus(filter, "0:0:0:0:0:0:0:1", "expected-key"));
+    }
+
+    /**
+     * 本地模式（require-key=false）：**白名单与密钥是「与」的关系**，只有回环免密钥。
+     *
+     * <p>所以白名单内的非回环地址不带密钥仍然是 401——白名单只决定"能不能来试"，
+     * 不代替口令。这一条原来是按「白名单即放行」写的，和实现不符（2026-12-12 改）。
+     */
+    @Test
+    void localModeRequiresKeyExceptOnLoopback() throws Exception {
+        ManagementAccessProperties properties = new ManagementAccessProperties();
+        properties.setAdminApiKey("expected-key");
+        properties.setAllowedIps("192.168.1.50,127.0.0.1,::1");
+        AdminAccessFilter filter = new AdminAccessFilter(properties);
+        assertEquals(401, dashboardStatus(filter, "192.168.1.50", null));
+        assertEquals(200, dashboardStatus(filter, "192.168.1.50", "expected-key"));
+        assertEquals(403, dashboardStatus(filter, "10.0.0.7", "expected-key"));
+        assertEquals(200, dashboardStatus(filter, "127.0.0.1", null));
     }
 
     @Test
@@ -33,6 +59,8 @@ class AdminAccessFilterTest {
     @Test
     void validKeyCannotBypassActiveLockout() throws Exception {
         ManagementAccessProperties properties = new ManagementAccessProperties();
+        // 锁定只在"密钥模式"下存在：本地模式回环免密钥，连错口令不会计数（这是有意的）
+        properties.setRequireKey(true);
         properties.setAdminApiKey("expected-key");
         AdminAccessFilter filter = new AdminAccessFilter(properties);
         for (int attempt = 0; attempt < 4; attempt++) {

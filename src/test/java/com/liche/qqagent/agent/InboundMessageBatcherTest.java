@@ -21,7 +21,7 @@ class InboundMessageBatcherTest {
     void combinesConsecutiveMediaAndUsesTheFinalInstructionAsReplyAnchor() throws Exception {
         ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
         try {
-            InboundMessageBatcher batcher = new InboundMessageBatcher(scheduler, 40);
+            InboundMessageBatcher batcher = new InboundMessageBatcher(scheduler, 40, 60);
             AtomicReference<InboundMessageBatch> received = new AtomicReference<>();
             CountDownLatch completed = new CountDownLatch(1);
             batcher.submit(InboundMessage.textWithAttachments("file-1", "user-a", "", "qq", "qq", List.of(),
@@ -51,7 +51,7 @@ class InboundMessageBatcherTest {
     void keepsSeparateUsersInSeparateBatches() throws Exception {
         ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
         try {
-            InboundMessageBatcher batcher = new InboundMessageBatcher(scheduler, 30);
+            InboundMessageBatcher batcher = new InboundMessageBatcher(scheduler, 30, 60);
             CountDownLatch completed = new CountDownLatch(2);
             AtomicReference<InboundMessageBatch> first = new AtomicReference<>();
             AtomicReference<InboundMessageBatch> second = new AtomicReference<>();
@@ -89,11 +89,19 @@ class InboundMessageBatcherTest {
         assertTrue(history.contains("这是补充说明"));
     }
 
+    /**
+     * 无关文本不进媒体批次。
+     *
+     * <p>2026-12-12 查清：原来这条一直红，不是批次逻辑坏了，而是测试把两条规则搞混了——
+     * 线上 {@code sameBatchMillis=1500} 会先按「平台时间戳几乎相同 = 同一次发送」直接合并，
+     * 隔 10ms 发来的文本因此永远走不到「是不是续说」的判定。这里把 sameBatchMillis 关掉，
+     * 才是在测本方法名声称的那件事。
+     */
     @Test
     void keepsAnUnrelatedFollowUpOutOfTheEarlierMediaBatch() throws Exception {
         ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
         try {
-            InboundMessageBatcher batcher = new InboundMessageBatcher(scheduler, 80);
+            InboundMessageBatcher batcher = new InboundMessageBatcher(scheduler, 80, 100, 0);
             List<InboundMessageBatch> received = new CopyOnWriteArrayList<>();
             CountDownLatch completed = new CountDownLatch(2);
             java.util.function.Consumer<InboundMessageBatch> consumer = batch -> {
@@ -106,7 +114,7 @@ class InboundMessageBatcherTest {
             Thread.sleep(10);
             batcher.submit(InboundMessage.text("text-2", "user-a", "今天天气怎么样", "qq", "qq"), consumer);
 
-            assertTrue(completed.await(2, TimeUnit.SECONDS));
+            assertTrue(completed.await(3, TimeUnit.SECONDS));
             assertEquals(2, received.size());
             assertEquals(1, received.get(0).messages().size());
             assertEquals(1, received.get(0).images().size());

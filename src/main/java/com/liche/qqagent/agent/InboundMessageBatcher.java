@@ -107,6 +107,34 @@ public class InboundMessageBatcher {
                 Pattern.compile(DEFAULT_CONTINUATION_PATTERN), false);
     }
 
+    /**
+     * 测试用：把**媒体窗口**也压小。
+     *
+     * <p>两参构造里媒体窗口固定被抬到 5 秒（线上要等用户把几张图连着发完），
+     * 于是带附件的用例必须等满 5 秒才会 flush——2026-12-12 之前的用例只等 2 秒，
+     * 一直红着。这里把这个旋钮开放给测试，生产走上面的构造器。
+     */
+    InboundMessageBatcher(ScheduledExecutorService scheduler, long windowMillis, long mediaWindowMillis) {
+        this(scheduler, windowMillis, Math.max(windowMillis, DEFAULT_MAX_WINDOW_MILLIS), mediaWindowMillis,
+                Math.max(mediaWindowMillis, 20000), Math.min(1500, windowMillis),
+                Math.min(windowMillis, 900), Pattern.compile(DEFAULT_CONTINUATION_PATTERN), false);
+    }
+
+    /**
+     * 测试用：再把 {@code sameBatchMillis} 也开放出来。
+     *
+     * <p>为什么要这个旋钮：线上 {@code sameBatchMillis=1500}——「同一次发送动作」的判据是
+     * **平台时间戳相差很小**（相册一次选三张、一口气打完一句话）。于是测试里隔 10ms 发来的
+     * 无关文本，会先被这条规则并进媒体批次，根本走不到"是不是续说"的判定。
+     * 想验证"无关文本不进媒体批次"，就必须把这条更优先的规则关掉（2026-12-12）。
+     */
+    InboundMessageBatcher(ScheduledExecutorService scheduler, long windowMillis, long mediaWindowMillis,
+                          long sameBatchMillis) {
+        this(scheduler, windowMillis, Math.max(windowMillis, DEFAULT_MAX_WINDOW_MILLIS), mediaWindowMillis,
+                Math.max(mediaWindowMillis, 20000), Math.max(0, sameBatchMillis),
+                Math.min(windowMillis, 900), Pattern.compile(DEFAULT_CONTINUATION_PATTERN), false);
+    }
+
     public void submit(InboundMessage message, Consumer<InboundMessageBatch> consumer) {
         if (windowMillis == 0 || isCommand(message)) {
             consumer.accept(InboundMessageBatch.single(message));

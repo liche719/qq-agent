@@ -43,17 +43,75 @@ public class AdminMemoryController {
     private final MemoryFactService factService;
     private final MemoryExtractionScheduler extractionScheduler;
     private final AlertProperties alertProperties;
+    /** 注入预览用：走和线上完全相同的注入规则 */
+    private final com.liche.qqagent.agent.MemoryLoader memoryLoader;
+    private final com.liche.qqagent.memory.MemoryService memoryService;
 
     public AdminMemoryController(MemoryExtractionRunRepository runs,
                                  MemoryChangeLogRepository changeLogs,
                                  MemoryFactService factService,
                                  MemoryExtractionScheduler extractionScheduler,
-                                 AlertProperties alertProperties) {
+                                 AlertProperties alertProperties,
+                                 com.liche.qqagent.agent.MemoryLoader memoryLoader,
+                                 com.liche.qqagent.memory.MemoryService memoryService) {
         this.runs = runs;
         this.changeLogs = changeLogs;
         this.factService = factService;
         this.extractionScheduler = extractionScheduler;
         this.alertProperties = alertProperties;
+        this.memoryLoader = memoryLoader;
+        this.memoryService = memoryService;
+    }
+
+    /**
+     * 记忆注入预览（2026-12-12，只读）：**这一轮到底会带哪几条进上下文**。
+     *
+     * <p>为什么要它：生产上有 264 条 Active 记忆，而每轮的注入名额是 core 16 条 / work 15 条。
+     * 也就是说绝大多数记忆**永远不会出现**，但这件事在界面上完全看不见——"它怎么把我忘了"
+     * 就成了玄学。这里把同一套注入规则跑一遍，把选中和落选的都摆出来。
+     *
+     * <p>参数 {@code query} 不给就按"无当前问题"处理（等价于冷启动那一轮）。
+     */
+    @GetMapping("/preview")
+    public Map<String, Object> preview(@RequestParam("userId") String userId,
+                                       @RequestParam(value = "query", required = false) String query) {
+        com.liche.qqagent.agent.MemoryLoader.LoadedMemory loaded =
+                memoryLoader.load(userId, query == null ? "" : query);
+        long profileTotal = memoryService.listAlwaysInject(userId).size();
+        List<com.liche.qqagent.memory.Memory> allProfile =
+                memoryService.listByKind(userId, com.liche.qqagent.memory.Memory.KIND_PROFILE);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("userId", userId);
+        payload.put("query", query == null ? "" : query);
+        payload.put("coreSection", loaded.coreSection());
+        payload.put("workSection", loaded.workSection());
+        payload.put("coreChars", loaded.coreSection() == null ? 0 : loaded.coreSection().length());
+        payload.put("workChars", loaded.workSection() == null ? 0 : loaded.workSection().length());
+        payload.put("alwaysInjectTotal", profileTotal);
+        payload.put("profileRowsTotal", allProfile.size());
+        payload.put("coreInjectedLines", countLines(loaded.coreSection()));
+        payload.put("workInjectedLines", countLines(loaded.workSection()));
+        // 类别分布（2026-12-12）：生产上 87 条画像的 category 全为空，这里用关键词规则**猜**一遍，
+        // 让人先看清"如果按类分层，大概会分成什么样"——猜测不写库，改了规则刷新就重算。
+        Map<String, Integer> guessed = new LinkedHashMap<>();
+        long withCategory = 0;
+        for (com.liche.qqagent.memory.Memory memory : allProfile) {
+            guessed.merge(com.liche.qqagent.memory.ProfileCategoryGuesser.guess(memory.getContent()), 1,
+                    Integer::sum);
+            if (memory.getCategory() != null && !memory.getCategory().isBlank()) {
+                withCategory++;
+            }
+        }
+        payload.put("profileWithRealCategory", withCategory);
+        payload.put("profileCategoryGuess", guessed);
+        return payload;
+    }
+
+    private static int countLines(String section) {
+        if (section == null || section.isBlank()) {
+            return 0;
+        }
+        return (int) section.lines().filter(line -> !line.isBlank()).count();
     }
 
     /** 今天的提取账：跑了几次、空了几次、花了多少、最近一次为什么空 */

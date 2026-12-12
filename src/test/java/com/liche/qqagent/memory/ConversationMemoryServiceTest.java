@@ -10,6 +10,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -106,7 +107,7 @@ class ConversationMemoryServiceTest {
     }
 
     @Test
-    void buildsChronologicalContextWithinBudgetAndExcludesToolEvents() {
+    void buildsChronologicalContextInOrderAndTagsToolTraces() {
         ConversationMemoryRepository repository = mock(ConversationMemoryRepository.class);
         ConversationMemory newest = new ConversationMemory("u1", "assistant", "a2", "最终回复",
                 List.of("m2"), LocalDateTime.of(2026, 9, 2, 10, 3), null);
@@ -114,12 +115,22 @@ class ConversationMemoryServiceTest {
                 List.of(), LocalDateTime.of(2026, 9, 2, 10, 2), null);
         ConversationMemory oldest = new ConversationMemory("u1", "user", "u1", "用户问题",
                 List.of("m1"), LocalDateTime.of(2026, 9, 2, 10, 1), null);
-        when(repository.findByUserIdOrderByCreatedAtDesc(eq("u1"), any(Pageable.class)))
-                .thenReturn(List.of(newest, tool, oldest));
+        // 2026-12-12：实现改成"先取最近的 user 行，再按 id 升序取那之后的所有行"，
+        // 这里跟着换成两个新查询；id 是自增列、构造器不接收，用反射补上。
+        org.springframework.test.util.ReflectionTestUtils.setField(oldest, "id", 1L);
+        org.springframework.test.util.ReflectionTestUtils.setField(tool, "id", 2L);
+        org.springframework.test.util.ReflectionTestUtils.setField(newest, "id", 3L);
+        when(repository.findByUserIdAndRoleInOrderByCreatedAtDesc(eq("u1"), anyList(), any(Pageable.class)))
+                .thenReturn(List.of(oldest));
+        when(repository.findByUserIdAndIdGreaterThanOrderByIdAsc(eq("u1"), eq(0L), any(Pageable.class)))
+                .thenReturn(List.of(oldest, tool, newest));
         ConversationMemoryService service = new ConversationMemoryService(repository, 20, 50, 0, 500);
 
         var turns = service.recentForContext("u1", 20, 500);
 
-        assertEquals(List.of("用户问题", "最终回复"), turns.stream().map(turn -> turn.text()).toList());
+        // 2026-12-12：实现会把 system 行改写为「【工具轨迹】…」后**保留**（压缩摘要要能用），
+        // 不是丢弃。断言跟着改成实际契约。
+        assertEquals(List.of("用户问题", "【工具轨迹】工具内部结果", "最终回复"),
+                turns.stream().map(turn -> turn.text()).toList());
     }
 }

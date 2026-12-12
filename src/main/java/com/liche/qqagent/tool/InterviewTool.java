@@ -49,7 +49,7 @@ public class InterviewTool implements AgentToolProvider {
         return ToolBusinessResult.success(result);
     }
 
-    @Tool(value = "结束陪练并出复盘（报告由程序按记录生成，不用你现写）。")
+    @Tool(value = "结束陪练并出复盘（报告由程序按记录生成，不用你现写）。复盘要**原样转述**，数字不要改写。")
     @ToolExecutionPolicy(value = ToolExecutionClass.EXTERNAL_ACTION, hasSideEffect = true, retryable = false,
             riskLevel = ToolRiskLevel.LOW, allowParallel = false)
     @NonIdempotentTool

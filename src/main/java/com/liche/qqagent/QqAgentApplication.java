@@ -5,6 +5,7 @@ import com.liche.qqagent.config.ManagementAccessProperties;
 import com.liche.qqagent.config.AgentPolicyProperties;
 import com.liche.qqagent.config.MemoryPolicyProperties;
 import com.liche.qqagent.config.QqRuntimeProperties;
+import com.liche.qqagent.device.DeviceProperties;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
@@ -14,7 +15,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)
 @EnableScheduling
 @EnableConfigurationProperties({ManagementAccessProperties.class, AgentPolicyProperties.class,
-        MemoryPolicyProperties.class, QqRuntimeProperties.class, AlertProperties.class})
+        MemoryPolicyProperties.class, QqRuntimeProperties.class, AlertProperties.class, DeviceProperties.class})
 public class QqAgentApplication {
 
     public static void main(String[] args) {

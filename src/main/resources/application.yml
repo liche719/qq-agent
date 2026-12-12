@@ -181,6 +181,18 @@ agent:
   channel:
     mode: ${AGENT_CHANNEL_MODE:${WECHAT_CHANNEL_MODE:disabled}}
 
+  # 设备能力节点（2026-12-11）：让 Agent 在机主自己的电脑上做受限的事（第一版只有只读）。
+  # token 为空 = 整套功能关闭（fail-closed）：设备工具不下发、/api/device/** 一律 503。
+  # 这个口令与面板的 X-Agent-Admin-Key 故意分开——节点跑在个人电脑上，泄漏不该波及后台。
+  device:
+    enabled: ${AGENT_DEVICE_ENABLED:true}
+    token: ${AGENT_DEVICE_TOKEN:}
+    poll-hold-seconds: ${AGENT_DEVICE_POLL_HOLD_SECONDS:25}
+    invoke-timeout-seconds: ${AGENT_DEVICE_INVOKE_TIMEOUT_SECONDS:20}
+    node-ttl-seconds: ${AGENT_DEVICE_NODE_TTL_SECONDS:60}
+    max-read-bytes: ${AGENT_DEVICE_MAX_READ_BYTES:65536}
+    max-list-entries: ${AGENT_DEVICE_MAX_LIST_ENTRIES:200}
+
   # 任务级反思（2026-10-25）：只在策略性失败时独立调一次，输出结构化 JSON；
   # should_replan=true 时把"改后的步骤"注入下一轮，而不是只加一段感想。
   # 多步任务先写计划（2026-10-25）：不额外调模型，只要求它在第一轮输出里顺手写「计划：1) …」，
@@ -475,10 +487,13 @@ memory:
   context-max-chars: ${MEMORY_CONTEXT_MAX_CHARS:15000}
   # 长对话压缩（2026-10-26）：窗口外的更早对话压成 ≤150 字摘要，而不是直接丢掉。
   # 只对被截掉 ≥ min-turns 轮时触发；摘要按"最早那条消息"缓存 ttl-hours，同一段只花一次调用。
-  core-max-load: ${MEMORY_CORE_MAX_LOAD:16}
-  core-max-chars: ${MEMORY_CORE_MAX_CHARS:2200}
-  work-max-load: ${MEMORY_WORK_MAX_LOAD:15}
-  work-max-chars: ${MEMORY_WORK_MAX_CHARS:1500}
+  # 注入名额（2026-12-12 调）：原来 16 条 / 2200 字。体检发现**卡住的其实是条数**——
+  # 生产上 87 条画像平均 36 字，(16 条) 只用掉约 600 字，2200 字的预算从来没被用满，
+  # 也就是说另外 71 条画像永远进不来。所以这里抬的是 load（名额），chars 只顺手放大到够用。
+  core-max-load: ${MEMORY_CORE_MAX_LOAD:24}
+  core-max-chars: ${MEMORY_CORE_MAX_CHARS:3200}
+  work-max-load: ${MEMORY_WORK_MAX_LOAD:18}
+  work-max-chars: ${MEMORY_WORK_MAX_CHARS:2200}
   # 工作记忆的注入资格（P2，2026-09-18）：只看**当前这句**的向量相似度，低于 work-vector-floor 的一律不注入
   # （不再按字面关键词把名额填满——实测那样每轮有 600~1300 字纯陪跑）。**没有字面兜底这条路**：
   # 算不出向量的缓存行不注入，写路径与启动补齐负责让活跃行都有向量（MemoryService.backfillVectorsOnStartup）。

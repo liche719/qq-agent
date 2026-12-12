@@ -57,7 +57,9 @@ public class BilibiliTool implements AgentToolProvider {
         this.maxDownloadBytes = Math.max(5L * 1024 * 1024, maxDownloadBytes);
     }
 
-    @Tool(value = "看一个 B 站视频讲了什么（他转发链接或 BV 号时）。**一轮只读一条**，读完立刻 noteWatchedVideo 记一笔。")
+    @Tool(value = "看一个 B 站视频讲了什么（他发链接、BV 号或转发卡片时）。**一轮只读一条**，读完立刻 noteWatchedVideo 记一笔。"
+            + "卡片只有标题没有链接时，把标题**逐字**传进来；搜不到或没字幕就说你只看到标题、UP 主和简介，"
+            + "不要凭标题猜内容，也不要把搜到的相似视频当成他发的这条。")
     @ToolExecutionPolicy(ToolExecutionClass.SLOW_EXTERNAL)
     public ToolBusinessResult readBilibiliVideo(String url) {
         try {

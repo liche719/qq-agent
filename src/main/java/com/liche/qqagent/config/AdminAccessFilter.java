@@ -35,6 +35,14 @@ public class AdminAccessFilter extends OncePerRequestFilter {
             "/api/site/info", "/api/health"
     };
 
+    /**
+     * 由**另一套凭据**保护的前缀（2026-12-11）：设备节点跑在机主自己的电脑上，
+     * 那台机器的安全性远低于服务器，所以给它单独的口令（{@code X-Agent-Device-Token}），
+     * 由 {@code DeviceAuthFilter} 校验。这里只负责放行，**不放行到无鉴权**——
+     * 那条过滤器同样 fail-closed（没配 token 就 503）。
+     */
+    private static final String DEVICE_PREFIX = "/api/device/";
+
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = pathOf(request);
@@ -46,6 +54,10 @@ public class AdminAccessFilter extends OncePerRequestFilter {
             if (path.equals(open)) {
                 return true;
             }
+        }
+        if (path.startsWith(DEVICE_PREFIX)) {
+            // 设备端由 DeviceAuthFilter 校验独立口令，见上方 DEVICE_PREFIX 的说明
+            return true;
         }
         return false;
     }

@@ -3,6 +3,8 @@ package com.liche.qqagent.agent;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.liche.qqagent.config.LlmScenario;
+import com.liche.qqagent.tool.ToolCatalog;
+import com.liche.qqagent.tool.ToolDiscovery;
 import com.liche.qqagent.tool.ToolRegistry;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.AiMessage;
@@ -46,9 +48,23 @@ public class AgentEvalService {
 
     private static final Logger log = LoggerFactory.getLogger(AgentEvalService.class);
     private static final ObjectMapper JSON = new ObjectMapper();
+    /** 连续性用例专用的极简提示词（见 runContinuity 的说明） */
+    private static final String MINIMAL_PROMPT = "你是一个中文个人助手。回答要简短，直接回答问题。";
 
     private final ChatModel chatModel;
     private final ToolRegistry toolRegistry;
+
+    /** 工具装配（2026-12-11）：与线上走同一条路径，评测才量得到渐进披露/可见性规则 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ToolsetAssembler toolsetAssembler;
+
+    /** 取人设用；拿不到就退化成空人设，不因为评测把对话链路拖垮 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.liche.qqagent.user.UserService userService;
+
+    /** 评测里模拟"按需解锁"那一步（生产由模型自己调，评测替它调） */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.liche.qqagent.tool.DiscoverToolsTool discoverToolsTool;
 
     /** 任务级用例要跑**真实的一轮**（含工具执行），所以用同步入口而不是直接调模型 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -90,9 +106,9 @@ public class AgentEvalService {
             if ("task".equals(type)) {
                 one = runTask(node);
             } else if ("continuity".equals(type)) {
-                one = runContinuity(node);
+                one = runContinuity(node, userId);
             } else {
-                one = runChoice(node);
+                one = runChoice(node, userId);
             }
             if (Boolean.TRUE.equals(one.get("pass"))) {
                 passed++;
@@ -112,7 +128,7 @@ public class AgentEvalService {
     }
 
     /** 工具选择：只读决策，不执行 */
-    private Map<String, Object> runChoice(JsonNode node) {
+    private Map<String, Object> runChoice(JsonNode node, String userId) {
         String id = node.path("id").asText("");
         String prompt = node.path("prompt").asText("");
         String expect = node.path("expectTool").asText("");
@@ -127,7 +143,7 @@ public class AgentEvalService {
         int pass = 0;
         List<String> calls = new ArrayList<>();
         for (int i = 0; i < repeat; i++) {
-            List<String> names = askToolNames(prompt);
+            List<String> names = askToolNames(userId, prompt);
             calls.add(names.isEmpty() ? "-" : String.join("+", names));
             boolean ok;
             if (!expectAny.isEmpty()) {
@@ -250,7 +266,7 @@ public class AgentEvalService {
         }
     }
 
-    private Map<String, Object> runContinuity(JsonNode node) {
+    private Map<String, Object> runContinuity(JsonNode node, String userId) {
         String id = node.path("id").asText("");
         String expect = node.path("expectContains").asText("");
         List<String> expectAny = new ArrayList<>();
@@ -261,7 +277,10 @@ public class AgentEvalService {
             }
         }
         List<ChatMessage> base = new ArrayList<>();
-        base.add(SystemMessage.from("你是一个中文个人助手。回答要简短，直接回答问题。"));
+        // 连续性只测「历史里的事实能不能被引用」，不测提示词行为：
+        // 用真实提示词会让它变成"会不会调记忆工具"，那是另一件事，而且没有工具时模型会把
+        // 工具调用语法当正文吐出来（2026-12-11 实测）。保持极简，作为历史处理的回归闸门。
+        base.add(SystemMessage.from(MINIMAL_PROMPT));
         for (JsonNode turn : node.path("history")) {
             String role = turn.path("role").asText("user");
             String text = turn.path("text").asText("");
@@ -293,13 +312,47 @@ public class AgentEvalService {
         return result;
     }
 
-    /** 问一句，返回模型第一反应里要调的工具名 */
-    private List<String> askToolNames(String prompt) {
-        List<ChatMessage> messages = List.of(
-                SystemMessage.from("你是一个中文个人助手，必要时调用工具，不需要就不要调。"),
-                UserMessage.from(prompt));
-        List<ToolSpecification> specs = toolRegistry.specificationsOf(null);
-        ChatResponse response = askRaw(messages, specs);
+    /**
+     * 问一句，返回模型第一反应里要调的工具名。
+     *
+     * <p><b>2026-12-11 改</b>：原来用「你是一个中文个人助手」+ 全量工具。那把尺子量不到系统提示词，
+     * 也量不到渐进披露与可见性规则——改提示词前后分数可以一模一样。现在走线上同一条装配路径。
+     */
+    private List<String> askToolNames(String userId, String prompt) {
+        ToolDiscovery.reset();
+        try {
+            List<ChatMessage> messages = List.of(
+                    SystemMessage.from(systemPrompt(userId)),
+                    UserMessage.from(prompt));
+            ChatResponse first = askRaw(messages, assemble(userId));
+            List<String> names = toolNames(first);
+            // 渐进式披露是**两步**：先 discoverTools 解锁，同一轮再调真工具。
+            // 原来评测只取第一次调用，于是"正确行为"反而被判失败（2026-12-11 实测 choice-schedule）。
+            if (names.size() == 1 && ToolCatalog.DISCOVER_TOOL.equals(names.get(0)) && discoverToolsTool != null) {
+                String query = queryOf(first);
+                if (!query.isBlank()) {
+                    discoverToolsTool.discoverTools(query);
+                    List<String> after = toolNames(askRaw(messages, assemble(userId)));
+                    if (!after.isEmpty()) {
+                        List<String> merged = new ArrayList<>(names);
+                        merged.addAll(after);
+                        return merged;
+                    }
+                }
+            }
+            return names;
+        } finally {
+            ToolDiscovery.reset();
+        }
+    }
+
+    private List<ToolSpecification> assemble(String userId) {
+        return toolsetAssembler != null
+                ? toolsetAssembler.assemble(userId, TurnScope.ALL)
+                : toolRegistry.specificationsOf(null);
+    }
+
+    private static List<String> toolNames(ChatResponse response) {
         if (response == null || response.aiMessage() == null
                 || !response.aiMessage().hasToolExecutionRequests()) {
             return List.of();
@@ -307,6 +360,40 @@ public class AgentEvalService {
         List<String> names = new ArrayList<>();
         response.aiMessage().toolExecutionRequests().forEach(request -> names.add(request.name()));
         return names;
+    }
+
+    /** 取 discoverTools 的 query 参数（JSON 里抠出来，避免为一个字段引入 DTO） */
+    private static String queryOf(ChatResponse response) {
+        if (response == null || response.aiMessage() == null
+                || !response.aiMessage().hasToolExecutionRequests()) {
+            return "";
+        }
+        String arguments = response.aiMessage().toolExecutionRequests().get(0).arguments();
+        if (arguments == null) {
+            return "";
+        }
+        try {
+            JsonNode node = JSON.readTree(arguments);
+            return node.path("query").asText("");
+        } catch (Exception exception) {
+            return "";
+        }
+    }
+
+    /** 线上用的那段系统提示词（含人设）；取不到人设就只发固定规则 */
+    private String systemPrompt(String userId) {
+        String persona = "";
+        if (userService != null) {
+            try {
+                var profile = userService.getOrCreate(userId);
+                if (profile != null && profile.getPersona() != null) {
+                    persona = profile.getPersona();
+                }
+            } catch (RuntimeException exception) {
+                log.debug("评测取人设失败，按空人设处理：{}", exception.getMessage());
+            }
+        }
+        return AgentPromptBuilder.build(persona, List.of(), toolRegistry.retryAttempts());
     }
 
     private String ask(List<ChatMessage> messages, List<ToolSpecification> specs) {
@@ -317,6 +404,18 @@ public class AgentEvalService {
         String text = response.aiMessage().text();
         return text == null ? "" : text;
     }
+
+    /** 单次评估调用的硬超时（秒）：卡住的调用不能拖死整轮评测 */
+    @org.springframework.beans.factory.annotation.Value("${agent.eval-call-timeout-seconds:120}")
+    private int callTimeoutSeconds = 120;
+
+    /** 评测是串行的，一个线程足够；用守护线程，进程退出时不拖住 JVM */
+    private static final java.util.concurrent.ExecutorService EVAL_CALL_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "agent-eval-call");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     /** 两次调用之间的间隔：上游有 30 次/秒的限流，评估连发会撞 429（2026-10-27 实测） */
     @org.springframework.beans.factory.annotation.Value("${agent.eval-call-gap-ms:600}")
@@ -337,7 +436,14 @@ public class AgentEvalService {
                 builder.toolSpecifications(specs);
             }
             ChatRequest request = builder.build();
-            return LlmScenario.run(LlmScenario.DIALOG, () -> chatModel.chat(request));
+            // **每次调用都要有独立超时**（2026-12-12）：整轮评测是一个 HTTP 请求里的串行循环，
+            // 一次模型调用卡住，整个评测就永远不返回（实测挂过 3.5 小时）。这里用独立线程 + get(timeout)
+            // 兜住它：超时当作"这次没结果"，继续跑下一条用例。
+            java.util.concurrent.CompletableFuture<ChatResponse> pending =
+                    java.util.concurrent.CompletableFuture.supplyAsync(
+                            () -> LlmScenario.run(LlmScenario.DIALOG, () -> chatModel.chat(request)),
+                            EVAL_CALL_EXECUTOR);
+            return await(pending);
         } catch (RuntimeException exception) {
             String message = exception.getMessage() == null ? "" : exception.getMessage();
             if (attempt < 2 && (message.contains("429") || message.contains("RATE_LIMITED"))) {
@@ -348,6 +454,22 @@ public class AgentEvalService {
             }
             log.warn("评估调用失败：{}", message);
             return null;
+        }
+    }
+
+    /** 把 checked 超时/中断/执行异常统一转成 RuntimeException，交给上面那段 429 重试逻辑处理 */
+    private ChatResponse await(java.util.concurrent.Future<ChatResponse> pending) {
+        try {
+            return pending.get(callTimeoutSeconds, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            pending.cancel(true);
+            throw new RuntimeException("评估调用超时（" + callTimeoutSeconds + "s）", timeout);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("评估调用被中断", interrupted);
+        } catch (java.util.concurrent.ExecutionException failed) {
+            Throwable cause = failed.getCause() == null ? failed : failed.getCause();
+            throw new RuntimeException(cause.getMessage() == null ? cause.toString() : cause.getMessage(), cause);
         }
     }
 

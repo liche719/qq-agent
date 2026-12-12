@@ -280,6 +280,9 @@ class ReminderServiceTest {
         when(repository.findById(26L)).thenReturn(Optional.of(task));
         when(profiles.findById("user-a")).thenReturn(Optional.of(profile));
         when(qq.channel()).thenReturn("qq");
+        // ProactiveDelivery 只走"支持主动消息"的通道；Mockito 对接口 default 方法默认返回 false，
+        // 不显式打桩的话这条用例永远走不到发送（2026-12-12 修）
+        when(qq.supportsProactiveCare(any())).thenReturn(true);
 
         ReminderPushJob job = new ReminderPushJob();
         ReflectionTestUtils.setField(job, "repository", repository);
