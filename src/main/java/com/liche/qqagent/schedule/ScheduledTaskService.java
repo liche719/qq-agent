@@ -379,6 +379,13 @@ public class ScheduledTaskService {
             // 失败分支不动 lastResult（保留上一次的结果），所以要把快照里的旧值原样带过去
             persistRunResult(current, ScheduledTask.STATUS_FAILED, current.getLastResult(),
                     shorten(exception.getMessage(), 500));
+            // 定时任务是后台跑的，返回值用户看不到：失败也要主动告诉他一声。
+            // 原来只有"模型拒答 / 推送未被接受"会通知，通用异常分支只写库和日志，用户等不到任何消息（2026-12-15 补）。
+            try {
+                sendToUser(userId, "⏰ 「" + current.getTitle() + "」这次没执行成，下次到点我再试。");
+            } catch (RuntimeException notifyError) {
+                log.warn("定时任务失败通知也没发出去 id={}: {}", current.getId(), notifyError.getMessage());
+            }
             return "执行失败：" + exception.getMessage();
         } finally {
             MDC.remove("userScope");
