@@ -216,14 +216,11 @@ public class QqChannel implements ChatChannel {
     /** conversationId + msgId -> 接收时间，用于指定消息的被动回复窗口判断。 */
     /** userId -> 输入状态续期任务 */
     private final ConcurrentMap<String, ScheduledFuture<?>> typingTasks = new ConcurrentHashMap<>();
-    /** Only short-lived, per-user copies of received messages, used when QQ quote lookup is temporarily unavailable. */
-    private final ConcurrentMap<String, ReceivedQuote> receivedMessages = new ConcurrentHashMap<>();
+    /** 引用消息缓存 + 回查（2026-12-15 拆到 QqQuoteCache） */
+    private final QqQuoteCache quoteCache;
     /** User-scoped continuation pages for long replies; never shared between conversations. */
     private final ConcurrentMap<String, PendingPages> pendingPages = new ConcurrentHashMap<>();
     private record PendingPages(List<String> pages, long expiresAt) { }
-
-    private record ReceivedQuote(QqQuoteMessage message, long expiresAt) {
-    }
 
     @Autowired
     public QqChannel(@Value("${qq.app-id}") String appId,
@@ -309,6 +306,41 @@ public class QqChannel implements ChatChannel {
             apiErrorCount.incrementAndGet();
             recordApiError(error);
         });
+        this.quoteCache = new QqQuoteCache(new QqQuoteCache.Gateway() {
+            @Override
+            public String accessToken() {
+                return accessToken;
+            }
+
+            @Override
+            public RestClient restClient() {
+                return buildRestClient(apiBase);
+            }
+
+            @Override
+            public ObjectMapper objectMapper() {
+                return objectMapper;
+            }
+
+            @Override
+            public void onLookupSuccess() {
+                quoteLookupSuccessCount.incrementAndGet();
+            }
+
+            @Override
+            public void onLookupEmpty() {
+                quoteLookupFailureCount.incrementAndGet();
+            }
+
+            @Override
+            public void onLookupFailure(Exception error, String userId, String messageId) {
+                quoteLookupFailureCount.incrementAndGet();
+                apiErrorCount.incrementAndGet();
+                recordApiError(error);
+                log.info("[qq] quote lookup unavailable user={} msg={}: {}", userId, messageId,
+                        error.getMessage());
+            }
+        }, this.ephemeralCacheTtlMillis, this.maxMessageCacheEntries);
         this.orchestrator = orchestrator;
     }
 
@@ -712,12 +744,12 @@ public class QqChannel implements ChatChannel {
         if (handleContinuationRequest(openid, content, data.path("id").asText(""))) return;
         pendingPages.remove(openid);
         startTyping(openid);
-        rememberReceivedMessage(openid, msgId, content, images, payload.attachments());
+        quoteCache.remember(openid, msgId, content, images, payload.attachments());
         log.info("[qq] inbound metadata user={} msg={} fields={}", openid, msgId, fieldNames(data));
         log.info("[qq] inbound element schema user={} msg={} schema={}", openid, msgId,
                 describeJsonShape(data.path("msg_elements"), 0));
-        QqQuoteMessage quote = resolveQuote(openid, data);
-        InboundMessage inbound = payload.empty() && images.isEmpty() && quoteEmpty(quote)
+        QqQuoteMessage quote = quoteCache.resolve(openid, data);
+        InboundMessage inbound = payload.empty() && images.isEmpty() && QqQuoteCache.isEmpty(quote)
                 ? InboundMessage.text(msgId, openid, content, "qq", "qq", message.platformTime())
                 : InboundMessage.textWithQuote(msgId, openid, content, "qq", "qq", message.platformTime(),
                 images, payload.attachments(),
@@ -806,52 +838,6 @@ public class QqChannel implements ChatChannel {
         orchestrator.onInbound(inbound);
     }
 
-    private boolean quoteEmpty(QqQuoteMessage quote) {
-        return quote == null || (quote.content().isBlank() && quote.imageUrls().isEmpty() && quote.attachments().isEmpty());
-    }
-
-    private void rememberReceivedMessage(String userId, String messageId, String content, List<String> images,
-                                         List<InboundAttachment> attachments) {
-        if (messageId == null || messageId.isBlank()) return;
-        long now = System.currentTimeMillis();
-        receivedMessages.put(quoteCacheKey(userId, messageId), new ReceivedQuote(new QqQuoteMessage(messageId,
-                content == null ? "" : content, images == null ? List.of() : List.copyOf(images),
-                attachments == null ? List.of() : List.copyOf(attachments)), now + ephemeralCacheTtlMillis));
-        pruneEphemeralCaches(now);
-    }
-
-    private QqQuoteMessage resolveQuote(String userId, JsonNode event) {
-        QqQuoteMessage embedded = QqQuoteMessage.fromEvent(event);
-        if (!embedded.content().isBlank() || !embedded.imageUrls().isEmpty() || !embedded.attachments().isEmpty()) return embedded;
-        if (embedded.messageId().isBlank()) return embedded;
-        String cacheKey = quoteCacheKey(userId, embedded.messageId());
-        ReceivedQuote cached = receivedMessages.get(cacheKey);
-        if (cached != null && cached.expiresAt() > System.currentTimeMillis()) return cached.message();
-        if (cached != null) receivedMessages.remove(cacheKey, cached);
-        try {
-            RestClient client = buildRestClient(apiBase);
-            String response = client.get().uri("/v2/users/{openid}/messages/{messageId}", userId, embedded.messageId())
-                    .header("Authorization", "QQBot " + accessToken).retrieve().body(String.class);
-            QqQuoteMessage fetched = QqQuoteMessage.fromLookup(objectMapper.readTree(response), embedded.messageId());
-            if (!fetched.content().isBlank() || !fetched.imageUrls().isEmpty() || !fetched.attachments().isEmpty()) {
-                quoteLookupSuccessCount.incrementAndGet();
-                rememberReceivedMessage(userId, fetched.messageId(), fetched.content(), fetched.imageUrls(), fetched.attachments());
-                return fetched;
-            }
-            quoteLookupFailureCount.incrementAndGet();
-        } catch (Exception exception) {
-            quoteLookupFailureCount.incrementAndGet();
-            apiErrorCount.incrementAndGet();
-            recordApiError(exception);
-            log.info("[qq] quote lookup unavailable user={} msg={}: {}", userId, embedded.messageId(), exception.getMessage());
-        }
-        return embedded;
-    }
-
-    private String quoteCacheKey(String userId, String messageId) {
-        return userId + '\u0000' + messageId;
-    }
-
     private void rememberReplyWindow(String conversationId, String messageId) {
         if (conversationId == null || conversationId.isBlank() || messageId == null || messageId.isBlank()) {
             return;
@@ -865,12 +851,12 @@ public class QqChannel implements ChatChannel {
         pendingPages.entrySet().removeIf(entry -> entry.getValue().expiresAt() <= now);
         inboundRateLimiter.prune(now);
         replyWindow.prune(now, ephemeralCacheTtlMillis);
-        receivedMessages.entrySet().removeIf(entry -> entry.getValue().expiresAt() <= now);
+        quoteCache.prune(now);
         typingTasks.entrySet().removeIf(entry -> entry.getValue().isCancelled() || entry.getValue().isDone());
         streamStates.entrySet().removeIf(entry -> now - entry.getValue().createdAtMillis >= streamStateTtlMillis);
         trimConversationCache();
         trimMessageCache();
-        trimQuoteCache();
+        quoteCache.trim();
     }
 
     private void trimConversationCache() {
@@ -881,17 +867,6 @@ public class QqChannel implements ChatChannel {
 
     private void trimMessageCache() {
         replyWindow.evictMessages(maxMessageCacheEntries);
-    }
-
-    private void trimQuoteCache() {
-        int overflow = receivedMessages.size() - maxMessageCacheEntries;
-        if (overflow <= 0) {
-            return;
-        }
-        receivedMessages.entrySet().stream()
-                .sorted(Comparator.comparingLong(entry -> entry.getValue().expiresAt()))
-                .limit(overflow)
-                .forEach(entry -> receivedMessages.remove(entry.getKey(), entry.getValue()));
     }
 
     private List<String> fieldNames(JsonNode node) {
@@ -1767,7 +1742,7 @@ public class QqChannel implements ChatChannel {
         if (typingExecutor != null) { typingExecutor.shutdownNow(); typingExecutor = null; }
         typingTasks.clear();
         replyWindow.clear();
-        receivedMessages.clear();
+        quoteCache.clear();
         streamStates.clear();
         inboundRateLimiter.clear();
         WebSocket s = ws;
