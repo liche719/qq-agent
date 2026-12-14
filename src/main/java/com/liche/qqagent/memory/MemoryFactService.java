@@ -823,6 +823,61 @@ public class MemoryFactService {
         return factRepository.countByUserIdAndStatus(userId, MemoryFact.STATUS_ACTIVE);
     }
 
+    /**
+     * 查历史版本：已过期 / 已被取代的事实里，和 query 字面相关的最近几条（2026-12-15）。
+     *
+     * <p>为什么单独给一条路：{@link #recallFacts} 只返回当前有效值。用户问"Java 课上哪"时，
+     * 库里只剩被取代的旧教室，于是工具只能回"没记过"——用户会觉得"你明明记过"。
+     * 历史数据量小，不做语义检索，直接按 2~3 字词片做字面匹配、按更新时间倒序；
+     * 调用方必须明确标注"已过期/已被取代，只能拿来确认，不能当现状"。
+     */
+    public List<MemoryFact> recallStaleFacts(String userId, String query, int limit) {
+        if (userId == null || userId.isBlank() || query == null || query.isBlank() || limit <= 0) {
+            return List.of();
+        }
+        StringBuilder compactBuilder = new StringBuilder();
+        for (char ch : query.toCharArray()) {
+            if (Character.isLetterOrDigit(ch)) {
+                compactBuilder.append(ch);
+            }
+        }
+        String compact = compactBuilder.toString();
+        List<String> terms = new ArrayList<>();
+        for (int size = 3; size >= 2; size--) {
+            for (int i = 0; i + size <= compact.length(); i++) {
+                String term = compact.substring(i, i + size);
+                if (STOP_TERMS.contains(term) || terms.contains(term)) {
+                    continue;
+                }
+                terms.add(term);
+            }
+        }
+        if (terms.isEmpty()) {
+            return List.of();
+        }
+        List<MemoryFact> all = factRepository.findByUserIdOrderByUpdatedAtDesc(userId,
+                org.springframework.data.domain.PageRequest.of(0, 200));
+        List<MemoryFact> stale = new ArrayList<>();
+        for (MemoryFact fact : all) {
+            if (fact == null || MemoryFact.STATUS_ACTIVE.equals(fact.getStatus())) {
+                continue;
+            }
+            String haystack = ((fact.getSubject() == null ? "" : fact.getSubject()) + " "
+                    + (fact.getObject() == null ? "" : fact.getObject()) + " "
+                    + (fact.getContent() == null ? "" : fact.getContent())).toLowerCase();
+            for (String term : terms) {
+                if (haystack.contains(term.toLowerCase())) {
+                    stale.add(fact);
+                    break;
+                }
+            }
+            if (stale.size() >= limit) {
+                break;
+            }
+        }
+        return stale;
+    }
+
     public long countMissingEmbedding(String userId) {
         return vectorStore.countMissingEmbedding(userId);
     }

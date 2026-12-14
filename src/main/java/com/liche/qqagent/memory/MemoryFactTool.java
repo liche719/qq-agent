@@ -54,14 +54,37 @@ public class MemoryFactTool implements AgentToolProvider {
         if (hits.isEmpty()) {
             // 查不到不是错误：给一句实话 + 最近记过的几条（有些是用户没提到但相关的）
             List<MemoryFact> recent = factService.activeFacts(userId, 5);
+            String staleHint = staleHint(userId, query);
             if (recent.isEmpty()) {
                 return ToolBusinessResult.success("没记过和「" + safe(query) + "」相关的事，也没记过别的会变的信息。"
-                        + "（用户说过这类信息时系统会自动记下来，所以这里空着就是真的还没有。）");
+                        + "（用户说过这类信息时系统会自动记下来，所以这里空着就是真的还没有。）" + staleHint);
             }
             return ToolBusinessResult.success("没找到和「" + safe(query) + "」直接相关的事实。"
-                    + "最近记过的会变信息有这些，看有没有相关：\n" + factService.renderCards(recent, CARD_CHARS));
+                    + "最近记过的会变信息有这些，看有没有相关：\n" + factService.renderCards(recent, CARD_CHARS) + staleHint);
         }
         return ToolBusinessResult.success(factService.renderCards(hits, CARD_CHARS));
+    }
+
+    /**
+     * 当前有效值没查到、但历史里记过时给的一条提示（2026-12-15）。
+     *
+     * <p>经过：调研时用户问"Java 课上哪"，库里只剩被取代的旧教室，模型只能回"没记过"——
+     * 用户会觉得"你明明记过"。这里把旧记录附带出来，但**明确标注不能当现状**，
+     * 让模型可以确认"以前记的是 6f304，现在还在这吗？"而不是一口咬定没记过。
+     */
+    private String staleHint(String userId, String query) {
+        List<MemoryFact> stale = factService.recallStaleFacts(userId, query, 3);
+        if (stale.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("\n\n【以前记过、但已过期/被取代的旧记录】不能当现状用；可以拿它向他确认现在还作不作数：\n");
+        for (MemoryFact fact : stale) {
+            sb.append("- ").append(fact.getSubject()).append("·").append(fact.getPredicate())
+                    .append(" = ").append(fact.getObject())
+                    .append("（").append(MemoryFact.STATUS_SUPERSEDED.equals(fact.getStatus())
+                            ? "已被取代" : "已过期").append("）\n");
+        }
+        return sb.toString();
     }
 
     @Tool(value = "看最近几次记忆提取的结果：读了多少轮、判出几条、为什么空跑或失败。")
