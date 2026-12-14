@@ -521,30 +521,113 @@ public class ScheduledTaskService {
         String day = parts[3];
         String month = parts[4];
         String week = parts[5];
-        StringBuilder sb = new StringBuilder();
+        String time;
+        boolean fixedTime;
         if ("*".equals(minute) && "*".equals(hour)) {
-            sb.append("每分钟");
+            time = "每分钟";
+            fixedTime = false;
         } else if (minute.startsWith("*/") && "*".equals(hour)) {
-            sb.append("每 ").append(minute.substring(2)).append(" 分钟");
+            time = "每 " + minute.substring(2) + " 分钟";
+            fixedTime = false;
         } else if ("*".equals(hour) && isNumber(minute)) {
-            sb.append("每小时的第 ").append(minute).append(" 分");
+            time = "每小时的第 " + minute + " 分";
+            fixedTime = false;
         } else if (isNumber(hour) && isNumber(minute)) {
-            sb.append("每天 ").append(pad(hour)).append(":").append(pad(minute));
+            time = pad(hour) + ":" + pad(minute);
+            fixedTime = true;
         } else if (hour.startsWith("*/") && isNumber(minute)) {
-            sb.append("每 ").append(hour.substring(2)).append(" 小时（第 ").append(minute).append(" 分）");
+            time = "每 " + hour.substring(2) + " 小时（第 " + minute + " 分）";
+            fixedTime = false;
         } else {
             return value;
         }
-        if (!"?".equals(week) && !"*".equals(week)) {
-            sb.append("，限 ").append(week);
-        }
-        if (!"*".equals(day) && !"?".equals(day)) {
-            sb.append("，日 ").append(day);
+        // 频率前缀（2026-12-15 改）：不再输出「每天 09:00，限 MON,WED,FRI」这种半英文，
+        // 而是「每周一、周三、周五 09:00」「每 3 天 09:00」。认不出的写法仍原样显示。
+        boolean weekRestricted = !"?".equals(week) && !"*".equals(week);
+        boolean dayRestricted = !"*".equals(day) && !"?".equals(day);
+        StringBuilder sb = new StringBuilder();
+        if (weekRestricted) {
+            String weekText = describeWeek(week);
+            if (weekText == null) {
+                return value;
+            }
+            sb.append("每").append(weekText).append(' ').append(time);
+        } else if (dayRestricted) {
+            String dayText = describeDay(day);
+            if (dayText == null) {
+                return value;
+            }
+            sb.append(dayText).append(' ').append(time);
+        } else if (fixedTime) {
+            sb.append("每天 ").append(time);
+        } else {
+            sb.append(time);
         }
         if (!"*".equals(month)) {
-            sb.append("，月 ").append(month);
+            sb.append("，").append(describeMonth(month));
         }
         return sb.toString();
+    }
+
+    /** 周一/周三/MON-FRI → 中文；认不出返回 null（调用方原样显示 cron） */
+    private static String describeWeek(String week) {
+        StringBuilder sb = new StringBuilder();
+        for (String item : week.split(",")) {
+            String token = item.trim().toUpperCase(java.util.Locale.ROOT);
+            int dash = token.indexOf('-');
+            String part = dash > 0
+                    ? joinWeekDay(token.substring(0, dash), token.substring(dash + 1))
+                    : weekDay(token);
+            if (part == null) {
+                return null;
+            }
+            if (sb.length() > 0) {
+                sb.append('、');
+            }
+            sb.append(part);
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
+    private static String joinWeekDay(String from, String to) {
+        String a = weekDay(from);
+        String b = weekDay(to);
+        return a == null || b == null ? null : a + "至" + b;
+    }
+
+    private static String weekDay(String token) {
+        return switch (token) {
+            case "MON", "2" -> "周一";
+            case "TUE", "3" -> "周二";
+            case "WED", "4" -> "周三";
+            case "THU", "5" -> "周四";
+            case "FRI", "6" -> "周五";
+            case "SAT", "7" -> "周六";
+            case "SUN", "1" -> "周日";
+            default -> null;
+        };
+    }
+
+    private static String describeDay(String day) {
+        String value = day.trim().toUpperCase(java.util.Locale.ROOT);
+        if ("L".equals(value)) {
+            return "每月最后一天";
+        }
+        if (value.startsWith("*/") && value.length() > 2) {
+            return "每 " + value.substring(2) + " 天";
+        }
+        if (isNumber(value)) {
+            return "每月 " + Integer.parseInt(value) + " 日";
+        }
+        return null;
+    }
+
+    private static String describeMonth(String month) {
+        String value = month.trim();
+        if (isNumber(value)) {
+            return Integer.parseInt(value) + " 月";
+        }
+        return "月 " + value;
     }
 
     private static boolean isNumber(String value) {
