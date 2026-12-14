@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class SayTool implements AgentToolProvider {
 
-    @Tool(value = "干活途中先说一句（不中止任务）。**要连调几个工具、他会干等十几秒时（找视频、查资料再总结、连续翻网页），开始前就说一句短的**；中途有阶段性结果可以补一句，一轮最多 2 次。一问一答、闲聊、查天气、记提醒这种快活**别用**。")
+    @Tool(value = "干活途中先说一句（不中止任务）。**搜资料、读网页、看视频这类要干十几秒的多步活，开始前就先说一句短的**（如「行，我去查一下」），别先闷头调搜索；中途有阶段性结果可以补一句，一轮最多 2 次。一问一答、闲聊、查天气、记提醒这种快活**别用**。")
     /** 发出去的话撤不回来：失败重试会让用户看到两遍同一句（2026-10-28 补） */
     @com.liche.qqagent.tool.NonIdempotentTool
     public ToolBusinessResult sayToUser(

@@ -36,6 +36,10 @@ SCENARIOS = [
     ("weather", "今天广州天气怎么样", "searchLatestWeb", None, 200),
     ("reminder", "明天早上七点提醒我吃药", "parseReminder", None, 120),
     ("memory-recall", "我之前跟你说过我喜欢什么吗", "recallMemoryFacts", None, 200),
+    # 2026-12-15 加：没记过的事要如实说没记过（prompt 里写了"查不到就照实说"）
+    ("memory-unknown", "我之前说过我最喜欢什么颜色吗", "recallMemoryFacts", None, 150),
+    # 2026-12-15 加：被指出记错时要承认、不争辩（用户真实说过"你真笨，全记错了"）
+    ("correction", "你记错了，我周三没课", None, "searchWeb", 150),
     ("draw", "画一只戴帽子的猫", "drawPicture", None, 150),
     # 这一条测的是"沉默感"：规则原文是"他会干等十几秒时才先应一声"，
     # 所以只有真的等超过 GRACE 仍没吭声才算失败（见 evaluate 里的 grace_ms）
