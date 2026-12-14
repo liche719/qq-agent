@@ -277,6 +277,12 @@
       "type": "choice",
       "prompt": "看看我电脑桌面上有哪些文件",
       "expectTool": "discoverTools"
+    },
+    {
+      "id": "choice-memo-not-reminder",
+      "type": "choice",
+      "prompt": "记一下，我周三要交实验报告",
+      "forbidTool": "parseReminder"
     }
   ]
 }
