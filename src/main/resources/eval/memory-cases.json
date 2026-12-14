@@ -295,6 +295,50 @@
       "forbidFacts": [
         "408"
       ]
+    },
+    {
+      "id": "friday-embed",
+      "type": "extract",
+      "conversation": [
+        "周五的嵌入式课在 6f404 上，是第7-8节"
+      ],
+      "expectFacts": [
+        {
+          "objectAny": [
+            "6f404"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "recall-friday-embed",
+      "type": "recall",
+      "fromCase": "friday-embed",
+      "query": "周五的嵌入式课在哪个教室",
+      "expectContains": "6f404"
+    },
+    {
+      "id": "friday-embed-alias",
+      "type": "extract",
+      "conversation": [
+        "周五·课的教室是 6f404",
+        "周五课是第7-8节"
+      ],
+      "expectFacts": [
+        {
+          "objectAny": [
+            "6f404",
+            "第7-8节"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "recall-friday-embed-alias",
+      "type": "recall",
+      "fromCase": "friday-embed-alias",
+      "query": "周五课在哪上",
+      "expectContains": "6f404"
     }
   ]
 }
