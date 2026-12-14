@@ -107,6 +107,38 @@ public class MemoryService {
                 .toList();
     }
 
+    /**
+     * 给「category 为空」的画像补类别（2026-12-14）。
+     *
+     * <p>只动 {@code category} 这一列，不改内容、不改状态；{@code apply=false} 时**不写库**，
+     * 只返回"如果写了会分成什么样"。默认先 dry-run 看分布，确认后再 apply。
+     */
+    @Transactional
+    public java.util.Map<String, Object> backfillProfileCategories(boolean apply) {
+        List<Memory> rows = repository.findAll().stream()
+                .filter(memory -> Memory.KIND_PROFILE.equals(memory.getKind()))
+                .filter(memory -> memory.getCategory() == null || memory.getCategory().isBlank())
+                .toList();
+        java.util.Map<String, Integer> distribution = new java.util.LinkedHashMap<>();
+        int updated = 0;
+        for (Memory memory : rows) {
+            String category = ProfileCategoryGuesser.guess(memory.getContent());
+            distribution.merge(category, 1, Integer::sum);
+            if (apply) {
+                memory.setCategory(category);
+                memory.setUpdatedAt(LocalDateTime.now());
+                repository.save(memory);
+                updated++;
+            }
+        }
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("candidates", rows.size());
+        result.put("applied", apply);
+        result.put("updated", updated);
+        result.put("distribution", distribution);
+        return result;
+    }
+
     public List<Memory> listByKind(String userId, String kind) {
         if (!validUserId(userId)) {
             return List.of();
@@ -263,6 +295,13 @@ public class MemoryService {
         Memory memory = new Memory(userId, Memory.KIND_PROFILE, normalized);
         memory.setAlwaysInject(true);
         memory.setPriority(null);
+        // 2026-12-14：写入时就打上类别（规则猜，不调模型）。
+        // 87 条画像原来 category 全为空 → 注入只能按纯相关性排序，高重要度的情绪记忆
+        // 在聊技术问题时永远挤不进来。打上类别是"按类分配名额"的前提。
+        // 只在空着时填，不覆盖调用方显式给的类别。
+        if (memory.getCategory() == null || memory.getCategory().isBlank()) {
+            memory.setCategory(ProfileCategoryGuesser.guess(normalized));
+        }
         applyProvenance(memory, provenance, false);
         applyAttributes(memory, normalizedAttributes);
         memory.setLastConfirmedAt(LocalDateTime.now());
@@ -303,6 +342,10 @@ public class MemoryService {
         Memory replacement = new Memory(userId, memory.getKind(), normalized);
         replacement.setAlwaysInject(memory.isAlwaysInject());
         replacement.setPriority(memory.getPriority());
+        if (Memory.KIND_PROFILE.equals(replacement.getKind())) {
+            // 替换（新陈述覆盖旧画像）时同样打类：类别要跟着新内容走，不能沿用旧条目的
+            replacement.setCategory(ProfileCategoryGuesser.guess(normalized));
+        }
         MemoryProvenance mergedProvenance = storedProvenance(memory).merge(
                 provenance == null ? MemoryProvenance.automatic("extraction") : provenance);
         applyProvenance(replacement, mergedProvenance, false);

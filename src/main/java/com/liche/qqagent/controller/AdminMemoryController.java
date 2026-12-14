@@ -305,6 +305,17 @@ public class AdminMemoryController {
         }
     }
 
+    /**
+     * 给空 category 的画像补类别（2026-12-14）。
+     *
+     * <p>默认 **dry-run**（{@code apply=false}）：只返回"会分成什么样"，不写库。
+     * 确认分布合理后再传 {@code apply=true}。
+     */
+    @PostMapping("/reclassify")
+    public Map<String, Object> reclassify(@RequestParam(value = "apply", defaultValue = "false") boolean apply) {
+        return memoryService.backfillProfileCategories(apply);
+    }
+
     @PostMapping("/extract")
     public Map<String, Object> extractNow() {
         String userId = ownerUserId();
