@@ -28,19 +28,19 @@ class AgentLoopTest {
         tools.add("searchWeb");
 
         assertEquals("已处理。\n\n> _调用工具：搜索、保存文件_",
-                AgentLoop.appendToolFooter("已处理。", tools));
+                ToolReplyFormatting.appendToolFooter("已处理。", tools));
     }
 
     @Test
     void leavesReplyUnchangedWhenNoToolsWereCalled() {
-        assertEquals("普通回复", AgentLoop.appendToolFooter("普通回复", Set.of()));
+        assertEquals("普通回复", ToolReplyFormatting.appendToolFooter("普通回复", Set.of()));
     }
 
     @Test
     void findsTheCompleteToolFooterForFinalStreamFrame() {
         String reply = "回答内容。\n\n> _调用工具：搜索、保存文件_";
 
-        assertEquals("回答内容。".length(), AgentLoop.toolFooterStart(reply));
+        assertEquals("回答内容。".length(), ToolReplyFormatting.toolFooterStart(reply));
     }
 
     @Test
@@ -49,7 +49,7 @@ class AgentLoopTest {
         tools.add("searchLatestWeb");
 
         assertEquals("已处理。\n\n> _调用工具：搜索_",
-                AgentLoop.appendToolFooter("已处理。", tools));
+                ToolReplyFormatting.appendToolFooter("已处理。", tools));
     }
 
     @Test
@@ -60,7 +60,7 @@ class AgentLoopTest {
         Map<String, String> labels = Map.of("searchWeb", "联网检索", "customTool", "自定义动作");
 
         assertEquals("已处理。\n\n> _调用工具：联网检索、自定义动作_",
-                AgentLoop.appendToolFooter("已处理。", tools, labels));
+                ToolReplyFormatting.appendToolFooter("已处理。", tools, labels));
     }
 
     @Test
@@ -68,7 +68,7 @@ class AgentLoopTest {
         Map<String, ToolExecutionOutcome> failures = new LinkedHashMap<>();
         failures.put("readWebPage", ToolExecutionOutcome.failure("网页内容超过安全读取上限", 2));
 
-        String result = AgentLoop.appendToolFailureNotice("我暂时无法读取该页面。", failures,
+        String result = ToolReplyFormatting.appendToolFailureNotice("我暂时无法读取该页面。", failures,
                 null, true);
 
         assertEquals("我暂时无法读取该页面。\n\n⚠️ 工具调用未完成：读取网页已自动重试1次仍失败，原因：网页内容超过安全读取上限", result);
@@ -80,7 +80,7 @@ class AgentLoopTest {
         failures.put("sendDownloadedFile", ToolExecutionOutcome.partial("文件已下载但发送失败", 1));
         failures.put("downloadWebFile", ToolExecutionOutcome.unknown("请求超时，无法确认是否已保存", 1));
 
-        String result = AgentLoop.appendToolFailureNotice("正在处理。", failures, null, true);
+        String result = ToolReplyFormatting.appendToolFailureNotice("正在处理。", failures, null, true);
 
         assertTrue(result.contains("发送文件部分完成"));
         assertTrue(result.contains("下载文件结果无法确认"));
@@ -92,21 +92,21 @@ class AgentLoopTest {
         tools.add("searchWeb");
         String reply = "我找到了官方公告。\n\n**工具调用说明**\n- 调用了搜索工具\n- 已读取结果";
 
-        assertEquals("我找到了官方公告。", AgentLoop.stripModelToolDisclosure(reply));
+        assertEquals("我找到了官方公告。", ToolReplyFormatting.stripModelToolDisclosure(reply));
     }
 
     @Test
     void removesModelGeneratedToolDisclosureEvenWhenNoToolActuallySucceeded() {
         String reply = "工具调用说明：这是一段概念介绍。";
 
-        assertEquals("", AgentLoop.stripModelToolDisclosure(reply));
+        assertEquals("", ToolReplyFormatting.stripModelToolDisclosure(reply));
     }
 
     @Test
     void removesMarkdownToolFooterGeneratedByTheModel() {
         String reply = "我先看看。\n\n> _调用工具：查询提醒_";
 
-        assertEquals("我先看看。", AgentLoop.stripModelToolDisclosure(reply));
+        assertEquals("我先看看。", ToolReplyFormatting.stripModelToolDisclosure(reply));
     }
 
     @Test

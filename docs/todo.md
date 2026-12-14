@@ -105,6 +105,7 @@ readBilibiliVideo 拿不到字幕
 - 目标：`QqChannel` 2024 行、`AgentLoop` 1252 行（2026-10-26 统计）
 - 进度（2026-10-27）：① `AgentLoop` 已拆出 `ToolRoundExecutor`（工具执行编排，step 1/4）✅
 - 进度（2026-12-15）：`QqChannel` 再拆出 `QqQuoteCache`（引用消息缓存 + 回查，**8 条单测**；1754 行，全量 397 用例通过）
+- 进度（2026-12-15）：`AgentLoop` 拆出 `ToolReplyFormatting`（工具尾注/失败提示/来源块/披露剥离，纯静态函数；1678 → 1513 行）
 - 建议顺序：① `QqChannel` 拆出进度/额度（`QqStreamProgress`）、发送与 seq（`QqMessageSender`）、指令面板（`QqPanelConfig`）；
   ② `AgentLoop` 拆出工具执行（`ToolRoundExecutor`）、计划协调（`PlanCoordinator`）
 - 纪律：**每拆一步单独提交 + 跑一次评估基线（agent 26 条 / 记忆 32 条）**，分数不降才继续

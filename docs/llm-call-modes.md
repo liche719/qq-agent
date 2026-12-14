@@ -631,3 +631,11 @@ dialog ms=25181  prompt=2692  输出=3460  其中思考=3149
 
 **注意**：这次只调了对话两个档位。`extract` 仍是 `high`（记忆抽取靠它，掉质量影响长期记忆）；
 `reflect` 仍是 `low`（反思本来就少，留着思考）。要动它们得单独 A/B。
+
+## 2026-12-15：生产 extract 思考档 high → low（面板覆盖）
+
+- 现状：生产 DB `llm_scenario_setting` 里 extract=high（10-21 设定），单次提取 avg prompt 7725 /
+  completion 2711 / reasoning 2285 / 13.7s / 约 0.03 元；yml 注释记载 09-29 已按成本把 extract 定在 low。
+- 本地记忆评测（32 条）：extract=low 32/32；extract=high 也 32/32（本轮实测），得分无差异。
+- 决定：通过 `POST /api/admin/llm/scenarios {"scenario":"extract","effort":"low"}` 把生产改回 low，
+  立即生效（DB override，不回滚配置默认值）。回滚：同一接口传 `"effort":"high"`。
