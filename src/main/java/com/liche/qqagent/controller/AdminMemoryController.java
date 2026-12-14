@@ -46,6 +46,8 @@ public class AdminMemoryController {
     /** 注入预览用：走和线上完全相同的注入规则 */
     private final com.liche.qqagent.agent.MemoryLoader memoryLoader;
     private final com.liche.qqagent.memory.MemoryService memoryService;
+    /** 事实层体检与修复（2026-12-15） */
+    private final com.liche.qqagent.memory.MemoryFactMaintenanceService factMaintenance;
 
     public AdminMemoryController(MemoryExtractionRunRepository runs,
                                  MemoryChangeLogRepository changeLogs,
@@ -53,7 +55,8 @@ public class AdminMemoryController {
                                  MemoryExtractionScheduler extractionScheduler,
                                  AlertProperties alertProperties,
                                  com.liche.qqagent.agent.MemoryLoader memoryLoader,
-                                 com.liche.qqagent.memory.MemoryService memoryService) {
+                                 com.liche.qqagent.memory.MemoryService memoryService,
+                                 com.liche.qqagent.memory.MemoryFactMaintenanceService factMaintenance) {
         this.runs = runs;
         this.changeLogs = changeLogs;
         this.factService = factService;
@@ -61,6 +64,7 @@ public class AdminMemoryController {
         this.alertProperties = alertProperties;
         this.memoryLoader = memoryLoader;
         this.memoryService = memoryService;
+        this.factMaintenance = factMaintenance;
     }
 
     /**
@@ -311,6 +315,29 @@ public class AdminMemoryController {
      * <p>默认 **dry-run**（{@code apply=false}）：只返回"会分成什么样"，不写库。
      * 确认分布合理后再传 {@code apply=true}。
      */
+    /**
+     * 事实层只读体检（2026-12-15）：孤儿 subject / 同规范重复 / 过期仍 ACTIVE。
+     * 深度调研的结论就来自它查出来的三类脏数据。
+     */
+    @GetMapping("/facts/audit")
+    public Map<String, Object> factAudit() {
+        return factMaintenance.audit();
+    }
+
+    /**
+     * 事实层修复（默认 **dry-run**）：合并同规范化 subject、把过期事实标 EXPIRED。
+     * 传 {@code apply=true} 才写库；不物理删除任何行。
+     */
+    @PostMapping("/facts/repair")
+    public Map<String, Object> factRepair(@RequestParam(value = "apply", defaultValue = "false") boolean apply) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("apply", apply);
+        result.put("merge", factMaintenance.mergeDuplicateSubjects(apply));
+        result.put("expireValidTo", factMaintenance.expireByValidTo(apply));
+        result.put("expireTimeBound", factMaintenance.expireTimeBound(apply));
+        return result;
+    }
+
     @PostMapping("/reclassify")
     public Map<String, Object> reclassify(@RequestParam(value = "apply", defaultValue = "false") boolean apply) {
         return memoryService.backfillProfileCategories(apply);

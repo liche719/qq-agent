@@ -511,9 +511,10 @@ public class MemoryFactService {
             scoreById.put(hit.id(), hit.score());
         }
         List<MemoryFact> ordered = new ArrayList<>();
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
         for (MemoryFactVectorStore.FactHit hit : hits) {
             MemoryFact fact = byId.get(hit.id());
-            if (fact != null && MemoryFact.STATUS_ACTIVE.equals(fact.getStatus())) {
+            if (!expiredOrInactive(fact, now)) {
                 ordered.add(fact);
             }
         }
@@ -935,6 +936,21 @@ public class MemoryFactService {
             "什么", "怎么", "哪个", "多少", "什么时", "么时候", "吗", "呢", "的", "了", "是", "在",
             "我", "你", "他", "她", "它", "我们", "你们", "请问", "一下", "告诉", "记得");
 
+    /**
+     * 这条事实现在还能不能用（2026-12-15）。
+     *
+     * <p>原来召回**只看 {@code status=ACTIVE}**，从不看 {@code validTo}——
+     * 生产上真的有一条 {@code validTo} 已过期却还是 ACTIVE 的事实（深度调研时查出来的）。
+     * 有效期到了就该当它不存在：过期判断放在这里，向量路和关键词兜底路共用，
+     * 避免"只有一条路修了"。
+     */
+    static boolean expiredOrInactive(MemoryFact fact, java.time.LocalDateTime now) {
+        if (fact == null || !MemoryFact.STATUS_ACTIVE.equals(fact.getStatus())) {
+            return true;
+        }
+        return fact.getValidTo() != null && now != null && fact.getValidTo().isBefore(now);
+    }
+
     private List<MemoryFact> keywordFallback(String userId, String queryText, int limit) {
         // 中文没有空格，整句当一个词几乎永远匹配不上——切成 2~3 字的片，去掉疑问/代词这类噪声词。
         List<String> terms = new ArrayList<>();
@@ -960,7 +976,11 @@ public class MemoryFactService {
         List<MemoryFact> candidates = factRepository.findByUserIdAndStatusOrderByUpdatedAtDesc(
                 userId, MemoryFact.STATUS_ACTIVE);
         List<MemoryFact> matched = new ArrayList<>();
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
         for (MemoryFact fact : candidates) {
+            if (expiredOrInactive(fact, now)) {
+                continue;
+            }
             String haystack = ((fact.getSubject() == null ? "" : fact.getSubject()) + " "
                     + (fact.getObject() == null ? "" : fact.getObject()) + " "
                     + (fact.getContent() == null ? "" : fact.getContent())).toLowerCase();
