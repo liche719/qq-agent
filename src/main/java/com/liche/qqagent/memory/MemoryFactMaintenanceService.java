@@ -55,6 +55,33 @@ public class MemoryFactMaintenanceService {
     }
 
     /**
+     * 每天凌晨跑一次只读体检（2026-12-15 加）：让事实层漂移自己冒出来，不用等人想起去调接口。
+     *
+     * <p>只写日志、不改数据。发现的量会进日志；详细清单仍走 {@code GET /api/admin/memory/facts/audit}。
+     * 时间放在 03:30（避开 03:00 的备份）。
+     */
+    @org.springframework.scheduling.annotation.Scheduled(
+            cron = "${memory.fact-audit-cron:0 30 3 * * ?}")
+    public void scheduledAudit() {
+        try {
+            Map<String, Object> report = audit();
+            int duplicates = ((List<?>) report.get("duplicateSubjects")).size();
+            int expired = ((List<?>) report.get("validToExpiredButActive")).size();
+            int timeBound = ((List<?>) report.get("timeBoundActive")).size();
+            int active = (int) report.getOrDefault("activeFacts", 0);
+            if (duplicates + expired + timeBound > 0) {
+                log.warn("事实层体检：active={} 同规范重复={} validTo过期={} 相对时间词={}（详见 /api/admin/memory/facts/audit）",
+                        active, duplicates, expired, timeBound);
+            } else {
+                log.info("事实层体检：active={} 无异常", active);
+            }
+        } catch (RuntimeException exception) {
+            // 体检失败不能影响正常聊天
+            log.warn("事实层体检失败（不影响服务）：{}", exception.getMessage());
+        }
+    }
+
+    /**
      * 过期判定（纯函数，便于单测）。
      *
      * @return 过期原因；null 表示没过期

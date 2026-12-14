@@ -63,7 +63,7 @@ public class BiliCommentTool implements com.liche.qqagent.tool.AgentToolProvider
      *
      * <p>它**不发送**，只返回那句话；发送仍然走 {@code commentBilibili}，护栏也仍然在那里拦。
      */
-    @Tool(value = "先写一句要发到 B 站评论区的話（**只生成不发送**）。写出来再交给 commentBilibili。")
+    @Tool(value = "先写一句要发到 B 站评论区的话（**只生成不发送**）。写出来再交给 commentBilibili。")
     @ToolExecutionPolicy(ToolExecutionClass.FAST)
     public ToolBusinessResult draftBilibiliComment(String video, String point) {
         if (chatModel == null) {

@@ -481,6 +481,8 @@ bilibili:
     max-chars: ${BILIBILI_COMMENT_MAX_CHARS:200}
 
 memory:
+  # 事实层只读体检（2026-12-15）：每天 03:30 跑一次，只写日志不改数据
+  fact-audit-cron: '${MEMORY_FACT_AUDIT_CRON:0 30 3 * * ?}'
   extraction-thread-pool-size: ${MEMORY_EXTRACTION_THREAD_POOL_SIZE:2}
   extraction-thread-name-prefix: ${MEMORY_EXTRACTION_THREAD_NAME_PREFIX:memory-extract-}
   context-rounds: ${MEMORY_CONTEXT_ROUNDS:19}
