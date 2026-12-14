@@ -255,14 +255,8 @@ public class MemoryFactMaintenanceService {
                 continue;
             }
             LocalDateTime now = LocalDateTime.now();
-            for (MemoryFact fact : rows) {
-                if (!canonical.equals(fact.getSubject())) {
-                    fact.setSubject(canonical);
-                    fact.setUpdatedAt(now);
-                    mergedRows++;
-                }
-            }
-            // 同 predicate 冲突：保留最新
+            // 先按原始 updatedAt 定冲突，再改名——改名时如果刷新 updatedAt，会把旧值洗成"最新"，
+            // 等于让旧值在冲突里反杀新值（2026-12-15 单测抓到的）。
             Map<String, List<MemoryFact>> byPredicate = new LinkedHashMap<>();
             for (MemoryFact fact : rows) {
                 byPredicate.computeIfAbsent(
@@ -285,6 +279,12 @@ public class MemoryFactMaintenanceService {
                     loser.setSupersededBy(keep.getId());
                     loser.setUpdatedAt(now);
                     superseded++;
+                }
+            }
+            for (MemoryFact fact : rows) {
+                if (!canonical.equals(fact.getSubject())) {
+                    fact.setSubject(canonical);
+                    mergedRows++;
                 }
             }
             repository.saveAll(rows);
