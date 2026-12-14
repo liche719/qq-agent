@@ -315,6 +315,7 @@ public class MemoryFactService {
         if (memoryEntityService != null) {
             canonicalSubject = memoryEntityService.canonicalize(userId, candidate.subject());
         }
+        canonicalSubject = reuseExistingSpelling(userId, canonicalSubject);
         fact.setSubject(canonicalSubject);
         fact.setPredicate(candidate.predicate());
         fact.setObject(candidate.object());
@@ -357,6 +358,39 @@ public class MemoryFactService {
         log.info("事实入库 user={} id={} source={} subject={} predicate={} object={} 依据={}", userId, saved.getId(),
                 saved.getSource(), saved.getSubject(), saved.getPredicate(), saved.getObject(), reason);
         return true;
+    }
+
+    /**
+     * 沿用库里"同一件事"已有的 subject 写法（2026-12-15）。
+     *
+     * <p>为什么需要：老数据的 subject 可能带分隔符（"周二晚上·课"）且没有对应的实体记录；
+     * {@code MemoryEntityService.canonicalize} 会把新写入规范成另一种拼法（"周二晚上课"）——
+     * 于是同一件事出现两条 ACTIVE，{@code exactSlot} 也按 subject 精确匹配不到旧值。
+     * 落库前按"规范化后相同"找现有 ACTIVE 写法，有就沿用（最近更新的优先）。
+     */
+    String reuseExistingSpelling(String userId, String subject) {
+        if (userId == null || userId.isBlank() || subject == null || subject.isBlank()) {
+            return subject;
+        }
+        String canon = MemoryEntityService.normalize(subject);
+        if (canon.isEmpty()) {
+            return subject;
+        }
+        try {
+            List<MemoryFact> active = factRepository.findByUserIdAndStatusOrderByUpdatedAtDesc(
+                    userId, MemoryFact.STATUS_ACTIVE);
+            for (MemoryFact fact : active) {
+                if (fact == null || fact.getSubject() == null) {
+                    continue;
+                }
+                if (canon.equals(MemoryEntityService.normalize(fact.getSubject()))) {
+                    return fact.getSubject();
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("沿用已有 subject 拼法失败（按规范化写法落库）: {}", e.getMessage());
+        }
+        return subject;
     }
 
     private String reasons(int index, String fallback) {
