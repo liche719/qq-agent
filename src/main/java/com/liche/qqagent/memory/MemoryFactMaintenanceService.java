@@ -77,8 +77,11 @@ public class MemoryFactMaintenanceService {
             }
         }
         Matcher start = DATE_AT_START.matcher(object);
-        if (start.find() && (predicate.contains("更新") || predicate.contains("日期")
-                || predicate.contains("时间") || predicate.contains("下次"))) {
+        // 只对"指向未来/下一次"的谓词做过去日期判定。
+        // 不能包含「开始日期」这类**历史事实**——"实习 2026-11-05 开始"过了那天依然为真，
+        // 生产审计时它被误标成过剩（2026-12-15 修）。
+        if (start.find() && (predicate.contains("更新") || predicate.contains("下次")
+                || predicate.contains("到期") || predicate.contains("截止"))) {
             LocalDate date = parseDate(start.group(1));
             if (date != null && date.isBefore(today)) {
                 return predicate + " 指向过去的日期：" + start.group(1);

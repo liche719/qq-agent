@@ -43,6 +43,13 @@ class MemoryFactMaintenanceTest {
     }
 
     @Test
+    void historicalStartDatesAreNotStale() {
+        // 生产审计发现的误判："实习 2026-11-05 开始"过了那天依然为真
+        assertNull(MemoryFactMaintenanceService.timeBoundReason(
+                fact("实习备战投简历目标", "开始日期", "2026-11-05"), TODAY));
+    }
+
+    @Test
     void normalStableFactsAreNotStale() {
         assertNull(MemoryFactMaintenanceService.timeBoundReason(
                 fact("周二晚上·课", "教室", "8B304,8B305"), TODAY));
