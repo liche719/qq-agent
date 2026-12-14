@@ -84,6 +84,7 @@ class MemoryFactStaleRecallTest {
         assertTrue(result.content().contains("6f304"));
         assertTrue(result.content().contains("已被取代"));
         assertTrue(result.content().contains("不能当现状"), "必须明确禁止把旧值当现状");
+        assertFalse(result.content().contains("真的还没有"), "有旧记录时不能同时说'真的还没有'");
     }
 
     @Test

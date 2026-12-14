@@ -56,8 +56,12 @@ public class MemoryFactTool implements AgentToolProvider {
             List<MemoryFact> recent = factService.activeFacts(userId, 5);
             String staleHint = staleHint(userId, query);
             if (recent.isEmpty()) {
+                if (!staleHint.isEmpty()) {
+                    // 有旧记录时不能说"真的还没有"——会和后面的"以前记过"自相矛盾
+                    return ToolBusinessResult.success("现在没有和「" + safe(query) + "」相关的有效记录。" + staleHint);
+                }
                 return ToolBusinessResult.success("没记过和「" + safe(query) + "」相关的事，也没记过别的会变的信息。"
-                        + "（用户说过这类信息时系统会自动记下来，所以这里空着就是真的还没有。）" + staleHint);
+                        + "（用户说过这类信息时系统会自动记下来，所以这里空着就是真的还没有。）");
             }
             return ToolBusinessResult.success("没找到和「" + safe(query) + "」直接相关的事实。"
                     + "最近记过的会变信息有这些，看有没有相关：\n" + factService.renderCards(recent, CARD_CHARS) + staleHint);
