@@ -36,8 +36,8 @@ const FIELD_CATALOG = {
     rows: 10,
     maxLength: 4000,
     countMode: 'chars',
-    description: '笨鱼的性格与说话方式；私聊直接用它，群聊会再叠加群聊补充提示词。',
-    placeholder: '写下笨鱼的性格、说话方式和与你的相处方式。例如：你是笨鱼，一个有点黏人、说话短促、偶尔嘴硬的 QQ 聊天搭子……'
+    description: '小汐的性格与说话方式；私聊直接用它，群聊会再叠加群聊补充提示词。',
+    placeholder: '写下小汐的性格、说话方式和与你的相处方式。例如：你是知汐（小汐），一只蓝色小鲸鱼少女，天真软糯、黏人、嘴硬觉得自己不傻……'
   },
   groupPrompt: {
     label: '群聊补充提示词',
@@ -45,14 +45,14 @@ const FIELD_CATALOG = {
     rows: 7,
     maxLength: 2000,
     countMode: 'chars',
-    description: '只在群聊里追加到人设后面；可以写与姐姐的关系、怎么把话递给姐姐、什么时候该安静等。',
-    placeholder: '例如：机主说话就自然接话；想让姐姐一起聊时写 @姐姐 把话递给她；不要没完没了跟姐姐来回说……'
+    description: '只在群聊里追加到人设后面；可以写与姐姐的关系、什么时候该接/该安静（[不回]）、名字被提到怎么冒泡、两边互通等。',
+    placeholder: '例如：哥哥说话就自然接话；想叫姐姐就直接写「姐姐」（不用 @）；不想接/没话就只输出 [不回]；被提到名字可以偷偷冒个泡……'
   },
   groupRequireMention: {
     label: '群聊仅回复 @ 机器人的消息',
     type: 'boolean',
     default: false,
-    description: '默认关：你在群里说话她们就会按节奏接（「小汐」「知夏」都会收到）。开启后只回 @/点名它的消息，不建议常开。'
+    description: '默认关：群里每条人类消息都会交给 LLM 判断回不回，不用 @。开启后只把 @/点名它的消息交给 LLM——会漏掉普通聊天，不建议常开。'
   },
   groupReplyCooldownSeconds: {
     label: '两次回复最小间隔',
@@ -70,7 +70,7 @@ const FIELD_CATALOG = {
     max: 20,
     unit: '条',
     default: 0,
-    description: '每个整点小时随机给小汐一份「自主发言」额度（回姐姐的话、私聊后去群里冒泡等；回机主不占额度）；这里是最少几条，默认 0。'
+    description: '每个整点小时随机给小汐一份「自主发言」额度（主动找姐姐、回姐姐的话、自己开话题；回你不占额度）；这里是最少几条，默认 0。'
   },
   groupHourlyQuotaMax: {
     label: '自主发言额度·最多（每小时）',
@@ -103,8 +103,8 @@ const FIELD_CATALOG = {
     label: '群聊沿用主人设与记忆',
     type: 'boolean',
     default: true,
-    description: '开着时群里的笨鱼就是主人那只（人设、记忆、工具借用机主，会话历史独立）；关掉后群当独立租户。',
-    remark: '隐私提醒：只适合「机主 + 自己机器人」在的群；别人的群请关掉，避免人设与记忆被其他人接触到。'
+    description: '开着时群里的就是哥哥那只小汐（人设、记忆、工具借用哥哥，会话历史独立）；关掉后群当独立租户。',
+    remark: '隐私提醒：只适合「哥哥 + 自己机器人」在的群；别人的群请关掉，避免人设与记忆被其他人接触到。'
   },
   groupHistoryLimit: {
     label: '群聊历史上下文条数',
@@ -281,7 +281,7 @@ const GROUPS = [
     key: 'group',
     title: '群聊行为',
     icon: ICON_PATHS.chat,
-    hint: '群聊里什么时候回、回得多快、带多少上下文、新消息怎么处理。不用 @：两人都能收到每条消息、都交给 LLM 判断回不回（不想回就只输出 [不回]），没有代码概率拦消息；提到名字（含同音/错字/妹妹/姐姐等）时真叫就正常回、只是提到就偷偷冒个泡；@ 或叫名字必回。',
+    hint: '群聊里什么时候回、回得多快、带多少上下文、新消息怎么处理。不用 @：两人都能收到每条消息、都交给 LLM 判断回不回（不想回就只输出 [不回]），没有代码概率拦消息；提到名字（含同音/错字/妹妹/姐姐等）时真叫就正常回、只是提到就偷偷冒个泡；@ 或叫名字会提示她正常回应。',
     blocks: [
       { type: 'subhead', title: '发送节奏（不丢消息，只推迟发送）', hint: '间隔/延迟只影响"什么时候发"；回不回由 LLM 决定' },
       {
@@ -295,7 +295,7 @@ const GROUPS = [
         layout: 'cols-2',
         keys: ['groupRequireMention', 'groupAsOwner', 'groupHistoryLimit', 'messageHandlingMode']
       },
-      { type: 'subhead', title: '小汐的自主发言额度（每小时随机）', hint: '只用于她主动说话：回姐姐的话、私聊后去群里冒泡等；回你不占额度。姐姐的额度由她自己的插件单独算' },
+      { type: 'subhead', title: '小汐的自主发言额度（每小时随机）', hint: '只用于她主动说话：主动找姐姐、回姐姐的话、自己开话题；回你不占。姐姐的额度由她自己的插件单独算' },
       {
         type: 'fields',
         layout: 'cols-2',
