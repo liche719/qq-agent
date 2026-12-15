@@ -192,6 +192,9 @@ public class OpenAiCompatStreamingChatModel implements StreamingChatModel {
             }
             try (Response ignored = response) {
                 StringBuilder content = new StringBuilder();
+                // 2026-12-15：思考模式下上游要求把上一轮 assistant 的 reasoning_content 原样回传
+                // （多轮/工具轮时缺了会 HTTP 400："The reasoning_content in the thinking mode must be passed back"）
+                StringBuilder reasoning = new StringBuilder();
                 Map<Integer, StringBuilder> toolArgs = new LinkedHashMap<>();
                 Map<Integer, String> toolNames = new LinkedHashMap<>();
                 Map<Integer, String> toolIds = new LinkedHashMap<>();
@@ -233,6 +236,7 @@ public class OpenAiCompatStreamingChatModel implements StreamingChatModel {
                         JsonNode reasoningDelta = delta.path("reasoning_content");
                         if (reasoningDelta.isTextual()) {
                             reasoningChars += reasoningDelta.asText().length();
+                            reasoning.append(reasoningDelta.asText());
                         }
                         String partial = delta.path("content").asText(null);
                         if (partial != null && !partial.isEmpty()) {
@@ -278,9 +282,14 @@ public class OpenAiCompatStreamingChatModel implements StreamingChatModel {
                 }
 
                 String fullText = content.toString();
-                AiMessage aiMessage = toolRequests.isEmpty()
-                        ? AiMessage.from(fullText)
-                        : (fullText.isEmpty() ? AiMessage.from(toolRequests) : AiMessage.from(fullText, toolRequests));
+                AiMessage.Builder aiBuilder = AiMessage.builder().text(fullText);
+                if (reasoning.length() > 0) {
+                    aiBuilder.thinking(reasoning.toString());
+                }
+                if (!toolRequests.isEmpty()) {
+                    aiBuilder.toolExecutionRequests(toolRequests);
+                }
+                AiMessage aiMessage = aiBuilder.build();
                 // usage 已经解析出来了（见上面的实测说明），顺手塞进 ChatResponse：
                 // 否则只有 metrics 拿得到 token，调用链/诊断视图只能显示 0（2026-09-15）
                 handler.onCompleteResponse(ChatResponse.builder().aiMessage(aiMessage)

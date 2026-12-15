@@ -905,6 +905,15 @@ public class AgentOrchestrator {
                 persona = persona == null || persona.isBlank()
                         ? extraPrompt : persona + NEWLINE + NEWLINE + extraPrompt;
             }
+            // 2026-12-15：机主在群里提到/叫「姐姐」但没 @ 她时，提醒笨鱼用 @姐姐 把话递过去
+            // （姐姐只在被叫到时开口；提示放这里比放 groupPrompt 稳，因为只在相关消息上出现）
+            String currentText = batch.historyContent();
+            if (currentText != null && currentText.contains("姐姐")) {
+                String hint = "【本轮提醒】机主这条消息提到了姐姐（或像是在叫姐姐）："
+                        + "请用 @姐姐 把话递给她，让她也回一句；你自己简短接一句即可，别替她全答了。";
+                persona = persona == null || persona.isBlank()
+                        ? hint : persona + NEWLINE + NEWLINE + hint;
+            }
         }
         return agentLoop.chat(userId, batch.botId(), batch.channel(),
                 persona, memory.coreSection(),

@@ -46,6 +46,9 @@ class AgentSettingsServiceTest {
         assertEquals("", settings.groupPrompt());
         assertEquals("", settings.sisterBotAppId());
         assertFalse(settings.groupReplyBots());
+        assertEquals(6, settings.groupReplyCooldownSeconds());
+        assertEquals(6, settings.groupMaxRepliesPerMinute());
+        assertEquals(90, settings.sisterInviteCooldownSeconds());
         assertEquals(45, settings.groupBotChatCooldownSeconds());
         assertEquals(2, settings.groupBotChatMaxChain());
         assertEquals(24, settings.groupBotChatDailyLimit());
@@ -172,11 +175,16 @@ class AgentSettingsServiceTest {
         assertEquals("interrupt", settings.messageHandlingMode());
 
         settings.update(Map.of("groupBotChatMaxChain", 99, "groupBotChatChancePercent", 300,
-                "groupBotChatCooldownSeconds", -1, "groupBotChatHumanWindowMinutes", 99999));
+                "groupBotChatCooldownSeconds", -1, "groupBotChatHumanWindowMinutes", 99999,
+                "groupReplyCooldownSeconds", 999, "groupMaxRepliesPerMinute", 999,
+                "sisterInviteCooldownSeconds", 99999));
         assertEquals(10, settings.groupBotChatMaxChain());
         assertEquals(100, settings.groupBotChatChancePercent());
         assertEquals(0, settings.groupBotChatCooldownSeconds());
         assertEquals(1440, settings.groupBotChatHumanWindowMinutes());
+        assertEquals(120, settings.groupReplyCooldownSeconds());
+        assertEquals(60, settings.groupMaxRepliesPerMinute());
+        assertEquals(1800, settings.sisterInviteCooldownSeconds());
     }
 
     @Test

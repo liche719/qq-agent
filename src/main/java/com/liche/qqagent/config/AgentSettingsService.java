@@ -50,6 +50,9 @@ public class AgentSettingsService {
     public static final String KEY_GROUP_BOT_CHANCE = "groupBotChatChancePercent";
     /** 内部自动学习项（不在设置页暴露）：姐姐在群里的 member_openid，用于把 @姐姐 转成 QQ 官方提及 */
     public static final String KEY_SISTER_MEMBER_OPENID = "sisterMemberOpenid";
+    public static final String KEY_GROUP_REPLY_COOLDOWN = "groupReplyCooldownSeconds";
+    public static final String KEY_GROUP_MAX_REPLIES_PER_MINUTE = "groupMaxRepliesPerMinute";
+    public static final String KEY_SISTER_INVITE_COOLDOWN = "sisterInviteCooldownSeconds";
 
     public static final String MODE_INTERRUPT = "interrupt";
     public static final String MODE_QUEUE = "queue";
@@ -66,6 +69,9 @@ public class AgentSettingsService {
     private static final int DEFAULT_GROUP_BOT_DAILY_LIMIT = 24;
     private static final int DEFAULT_GROUP_BOT_HUMAN_WINDOW = 30;
     private static final int DEFAULT_GROUP_BOT_CHANCE = 50;
+    private static final int DEFAULT_GROUP_REPLY_COOLDOWN = 6;
+    private static final int DEFAULT_GROUP_MAX_REPLIES_PER_MINUTE = 6;
+    private static final int DEFAULT_SISTER_INVITE_COOLDOWN = 90;
 
     private static final Set<String> KNOWN_KEYS = Set.of(
             KEY_PERSONA, KEY_GROUP_PROMPT, KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER,
@@ -74,7 +80,8 @@ public class AgentSettingsService {
             KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED,
             KEY_SISTER_BOT_APP_ID, KEY_GROUP_REPLY_BOTS, KEY_GROUP_BOT_COOLDOWN,
             KEY_GROUP_BOT_MAX_CHAIN, KEY_GROUP_BOT_DAILY_LIMIT, KEY_GROUP_BOT_HUMAN_WINDOW,
-            KEY_GROUP_BOT_CHANCE, KEY_SISTER_MEMBER_OPENID);
+            KEY_GROUP_BOT_CHANCE, KEY_SISTER_MEMBER_OPENID,
+            KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_MAX_REPLIES_PER_MINUTE, KEY_SISTER_INVITE_COOLDOWN);
 
     private final AgentSettingRepository repository;
     private final ZoneId zone;
@@ -94,7 +101,7 @@ public class AgentSettingsService {
 
     public AgentSettingsService(AgentSettingRepository repository,
                                 @Value("${app.time-zone:Asia/Shanghai}") String timeZone,
-                                @Value("${qq.group-require-mention:true}") boolean defaultGroupRequireMention,
+                                @Value("${qq.group-require-mention:false}") boolean defaultGroupRequireMention,
                                 @Value("${qq.group-as-owner:true}") boolean defaultGroupAsOwner,
                                 @Value("${qq.group-history-limit:10}") int defaultGroupHistoryLimit,
                                 @Value("${qq.message-handling-mode:interrupt}") String defaultMessageHandlingMode,
@@ -194,6 +201,21 @@ public class AgentSettingsService {
         return text(KEY_SISTER_MEMBER_OPENID, "");
     }
 
+    /** 群里两次接话的最小间隔（秒）；被 @ 点名可突破；0 = 不限 */
+    public int groupReplyCooldownSeconds() {
+        return intValue(KEY_GROUP_REPLY_COOLDOWN, DEFAULT_GROUP_REPLY_COOLDOWN, 0, 120);
+    }
+
+    /** 群里每分钟最多回几条（人类消息 + 机器人消息合计）；0 = 不限 */
+    public int groupMaxRepliesPerMinute() {
+        return intValue(KEY_GROUP_MAX_REPLIES_PER_MINUTE, DEFAULT_GROUP_MAX_REPLIES_PER_MINUTE, 0, 60);
+    }
+
+    /** 两次叫姐姐（@姐姐 把话递给她）的最小间隔（秒）；0 = 不限 */
+    public int sisterInviteCooldownSeconds() {
+        return intValue(KEY_SISTER_INVITE_COOLDOWN, DEFAULT_SISTER_INVITE_COOLDOWN, 0, 1800);
+    }
+
     /** 是否允许接另一个机器人的消息（受下方冷却/连回/每日/活跃窗口约束） */
     public boolean groupReplyBots() {
         return bool(KEY_GROUP_REPLY_BOTS, DEFAULT_GROUP_REPLY_BOTS);
@@ -283,9 +305,10 @@ public class AgentSettingsService {
                 KEY_PERSONA, KEY_GROUP_PROMPT,
                 KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER, KEY_GROUP_HISTORY_LIMIT,
                 KEY_MESSAGE_HANDLING_MODE,
+                KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_MAX_REPLIES_PER_MINUTE,
                 KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED, KEY_TOOL_PROGRESS_ENABLED,
                 KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS,
-                KEY_SISTER_BOT_APP_ID, KEY_GROUP_REPLY_BOTS, KEY_GROUP_BOT_COOLDOWN,
+                KEY_SISTER_BOT_APP_ID, KEY_GROUP_REPLY_BOTS, KEY_SISTER_INVITE_COOLDOWN, KEY_GROUP_BOT_COOLDOWN,
                 KEY_GROUP_BOT_MAX_CHAIN, KEY_GROUP_BOT_DAILY_LIMIT, KEY_GROUP_BOT_HUMAN_WINDOW,
                 KEY_GROUP_BOT_CHANCE};
         for (String key : keys) {
@@ -332,9 +355,27 @@ public class AgentSettingsService {
             case KEY_GROUP_REQUIRE_MENTION -> {
                 item.put("label", "群聊仅回复 @ 机器人的消息");
                 item.put("type", "boolean");
-                item.put("description", "关掉后群里别人的每条人类消息都会回（另一个机器人的消息由下方互聊开关单独控制）");
+                item.put("description", "默认关：群里人类消息都会按节奏接话，不用 @。开启后只回 @/点名它的消息——会漏掉普通聊天，不建议常开");
                 item.put("value", groupRequireMention());
                 item.put("defaultValue", defaultGroupRequireMention);
+            }
+            case KEY_GROUP_REPLY_COOLDOWN -> {
+                item.put("label", "两次回复最小间隔");
+                item.put("type", "number");
+                item.put("description", "群里两次接话至少隔几秒（@ 点名可突破）；默认 6 秒，避免你一句我一句秒回刷屏");
+                item.put("min", 0);
+                item.put("max", 120);
+                item.put("value", groupReplyCooldownSeconds());
+                item.put("defaultValue", DEFAULT_GROUP_REPLY_COOLDOWN);
+            }
+            case KEY_GROUP_MAX_REPLIES_PER_MINUTE -> {
+                item.put("label", "每分钟最多回复几条");
+                item.put("type", "number");
+                item.put("description", "笨鱼在群里每分钟最多回几条（人类+机器人合计）；默认 6，0=不限");
+                item.put("min", 0);
+                item.put("max", 60);
+                item.put("value", groupMaxRepliesPerMinute());
+                item.put("defaultValue", DEFAULT_GROUP_MAX_REPLIES_PER_MINUTE);
             }
             case KEY_GROUP_AS_OWNER -> {
                 item.put("label", "群聊沿用主人设与记忆");
@@ -413,6 +454,15 @@ public class AgentSettingsService {
                 item.put("description", "开启后笨鱼偶尔会回姐姐的话；受下面冷却/连回次数/每日上限/机主活跃窗口约束，防止无限互刷");
                 item.put("value", groupReplyBots());
                 item.put("defaultValue", DEFAULT_GROUP_REPLY_BOTS);
+            }
+            case KEY_SISTER_INVITE_COOLDOWN -> {
+                item.put("label", "两次叫姐姐最小间隔");
+                item.put("type", "number");
+                item.put("description", "笨鱼两次用 @姐姐 把话递给她至少隔几秒；姐姐只在这时（或你直接 @ 她）开口，所以这直接决定她出现的频率；默认 90 秒");
+                item.put("min", 0);
+                item.put("max", 1800);
+                item.put("value", sisterInviteCooldownSeconds());
+                item.put("defaultValue", DEFAULT_SISTER_INVITE_COOLDOWN);
             }
             case KEY_GROUP_BOT_COOLDOWN -> {
                 item.put("label", "两次回机器人最小间隔（秒）");
@@ -502,7 +552,8 @@ public class AgentSettingsService {
                 return String.valueOf(clampHistoryLimit(parseInt(value)));
             }
             case KEY_GROUP_BOT_COOLDOWN, KEY_GROUP_BOT_MAX_CHAIN, KEY_GROUP_BOT_DAILY_LIMIT,
-                    KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE -> {
+                    KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE,
+                    KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_MAX_REPLIES_PER_MINUTE, KEY_SISTER_INVITE_COOLDOWN -> {
                 if (value instanceof String text && text.isBlank()) {
                     return null;
                 }
@@ -514,6 +565,9 @@ public class AgentSettingsService {
                     case KEY_GROUP_BOT_MAX_CHAIN -> { min = 1; max = 10; }
                     case KEY_GROUP_BOT_DAILY_LIMIT -> { min = 0; max = 200; }
                     case KEY_GROUP_BOT_HUMAN_WINDOW -> { min = 0; max = 1440; }
+                    case KEY_GROUP_REPLY_COOLDOWN -> { min = 0; max = 120; }
+                    case KEY_GROUP_MAX_REPLIES_PER_MINUTE -> { min = 0; max = 60; }
+                    case KEY_SISTER_INVITE_COOLDOWN -> { min = 0; max = 1800; }
                     default -> { min = 0; max = 100; }
                 }
                 return String.valueOf(Math.max(min, Math.min(max, parsed)));

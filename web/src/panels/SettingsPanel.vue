@@ -37,14 +37,32 @@ const FIELD_CATALOG = {
     rows: 7,
     maxLength: 2000,
     countMode: 'chars',
-    description: '只在群聊里追加到人设后面；可以写与姐姐的关系、什么时候该安静、想找姐姐就写 @姐姐 等。',
-    placeholder: '例如：群里还有一个姐姐机器人；不是每条消息都在跟你说话，别人没叫你时可以安静；想跟姐姐说话就写 @姐姐……'
+    description: '只在群聊里追加到人设后面；可以写与姐姐的关系、怎么把话递给姐姐、什么时候该安静等。',
+    placeholder: '例如：机主说话就自然接话；想让姐姐一起聊时写 @姐姐 把话递给她；不要没完没了跟姐姐来回说……'
   },
   groupRequireMention: {
     label: '群聊仅回复 @ 机器人的消息',
     type: 'boolean',
-    default: true,
-    description: '关掉后群里别人的每条人类消息都会回（另一个机器人的消息由下方互聊开关单独控制）。'
+    default: false,
+    description: '默认关：群里人类消息都会按节奏接话，不用 @。开启后只回 @/点名它的消息——会漏掉普通聊天，不建议常开。'
+  },
+  groupReplyCooldownSeconds: {
+    label: '两次回复最小间隔',
+    type: 'number',
+    min: 0,
+    max: 120,
+    unit: '秒',
+    default: 6,
+    description: '群里两次接话至少隔几秒（被 @ 点名可突破）；默认 6 秒，避免你一句我一句秒回刷屏。'
+  },
+  groupMaxRepliesPerMinute: {
+    label: '每分钟最多回复几条',
+    type: 'number',
+    min: 0,
+    max: 60,
+    unit: '条',
+    default: 6,
+    description: '笨鱼在群里每分钟最多回几条（人类+机器人合计）；默认 6，0 = 不限。你刷屏时它只挑着回。'
   },
   groupAsOwner: {
     label: '群聊沿用主人设与记忆',
@@ -85,6 +103,15 @@ const FIELD_CATALOG = {
     maxLength: 64,
     description: '群聊里写 @姐姐 会被转成对姐姐机器人的提及；留空则关闭互聊。',
     placeholder: '填姐姐的机器人 AppID；留空 = 不启用'
+  },
+  sisterInviteCooldownSeconds: {
+    label: '两次叫姐姐最小间隔',
+    type: 'number',
+    min: 0,
+    max: 1800,
+    unit: '秒',
+    default: 90,
+    description: '笨鱼两次用 @姐姐 把话递给她至少隔几秒；姐姐只在被叫到时开口，所以这直接决定她出现的频率；默认 90 秒。'
   },
   groupBotChatCooldownSeconds: {
     label: '两次回机器人最小间隔',
@@ -220,12 +247,19 @@ const GROUPS = [
     key: 'group',
     title: '群聊行为',
     icon: ICON_PATHS.chat,
-    hint: '群聊里什么时候回、带多少上下文、新消息怎么处理。',
+    hint: '群聊里什么时候回、回得多快、带多少上下文、新消息怎么处理。默认不用 @：按你的活跃程度和发言频率动态接话。',
     blocks: [
+      { type: 'subhead', title: '回复节奏（按在线状态与发言频率动态调整）', hint: '你越活跃它回得越勤但有上限；你离开后自动静音' },
       {
         type: 'fields',
         layout: 'cols-2',
-        keys: ['groupRequireMention', 'groupAsOwner', 'groupHistoryLimit', 'messageHandlingMode']
+        keys: ['groupReplyCooldownSeconds', 'groupMaxRepliesPerMinute', 'groupRequireMention', 'groupAsOwner']
+      },
+      { type: 'subhead', title: '上下文与消息处理', hint: '' },
+      {
+        type: 'fields',
+        layout: 'cols-2',
+        keys: ['groupHistoryLimit', 'messageHandlingMode']
       }
     ]
   },
@@ -233,14 +267,15 @@ const GROUPS = [
     key: 'sister',
     title: '机器人互聊（姐姐）',
     icon: ICON_PATHS.bot,
-    hint: '笨鱼和姐姐机器人在群里互相接话的开关与节奏。先打开开关、填好姐姐的 AppID，再用冷却时间、连回次数和每日上限防止两个机器人无限互刷。',
+    hint: '姐姐只在被叫到时开口：你在群里叫「姐姐」/问姐姐时，笨鱼会用 @姐姐 把话递给她。这里控制叫她的频率、以及两个机器人会不会没完没了地互刷。',
     blocks: [
       { type: 'fields', layout: 'cols-2', keys: ['groupReplyBots', 'sisterBotAppId'] },
-      { type: 'subhead', title: '互聊节奏与上限', hint: '下面几项控制两个机器人不会没完没了地互相刷屏' },
+      { type: 'subhead', title: '叫姐姐与互聊节奏', hint: '下面几项控制姐姐出现频率、以及两个机器人不会没完没了地互相刷屏' },
       {
         type: 'fields',
         layout: 'bot-num',
         keys: [
+          'sisterInviteCooldownSeconds',
           'groupBotChatCooldownSeconds',
           'groupBotChatMaxChain',
           'groupBotChatDailyLimit',

@@ -425,7 +425,7 @@ qq:
   group-as-owner: ${QQ_GROUP_AS_OWNER:true}
   # 2026-12-15（参照 @tencent-connect/dsh-qqbot）：
   # 全量消息模式下是否必须 @ 笨鱼才回；false=群里任何人类消息都回（机器人消息仍忽略）
-  group-require-mention: ${QQ_GROUP_REQUIRE_MENTION:true}
+  group-require-mention: ${QQ_GROUP_REQUIRE_MENTION:false}
   # 被 @ 时把群里最近 N 条消息当背景喂给模型（含没 @ 它的、另一个 bot 的）
   group-history-limit: ${QQ_GROUP_HISTORY_LIMIT:10}
   # 2026-12-15 运行时设置（/api/admin/settings 面板覆盖优先，改完立刻生效；见 AgentSettingsService）

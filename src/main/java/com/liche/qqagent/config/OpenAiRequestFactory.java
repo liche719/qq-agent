@@ -114,6 +114,12 @@ final class OpenAiRequestFactory {
             if (am.text() != null) {
                 n.put("content", am.text());
             }
+            // 2026-12-15：思考模式下 DeepSeek 要求 assistant 消息把 reasoning_content 回传，
+            // 否则多轮/工具轮直接 HTTP 400；流式模型已把思考内容挂在 AiMessage.thinking() 上。
+            String thinking = am.thinking();
+            if (thinking != null && !thinking.isBlank()) {
+                n.put("reasoning_content", thinking);
+            }
             List<ToolExecutionRequest> ters = am.toolExecutionRequests();
             if (ters != null && !ters.isEmpty()) {
                 ArrayNode tcs = n.putArray("tool_calls");

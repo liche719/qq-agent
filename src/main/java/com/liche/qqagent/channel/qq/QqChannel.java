@@ -903,13 +903,14 @@ public class QqChannel implements ChatChannel {
         if (groupHistoryStore != null && !content.isBlank()) {
             groupHistoryStore.record(conversationId, message.messageId(), speaker, content, message.bot());
         }
-        boolean mentioned = atEvent || mentionsSelf(data, content, conversationId)
+        learnSelfMemberFromMentions(data, conversationId);
+        boolean mentioned = atEvent || mentionsSelf(data, conversationId)
                 || (message.bot() && content.contains("笨鱼"));
         boolean requireMention = agentSettingsService != null
                 ? agentSettingsService.groupRequireMention() : groupRequireMention;
         boolean addressed;
         if (message.bot()) {
-            // 另一个机器人：受互聊闸门约束（冷却/连回上限/每日上限/机主活跃窗口/随机概率）
+            // 另一个机器人：受互聊闸门约束（在线窗口/冷却/连回上限/每日上限/每分钟上限/随机概率）
             if (groupChatGovernor == null) {
                 addressed = false;
             } else {
@@ -921,11 +922,31 @@ public class QqChannel implements ChatChannel {
                         decision.reason(), clipForLog(content, 60));
             }
         } else {
-            addressed = mentioned || !requireMention;
             if (!data.path("mentions").isEmpty()) {
                 log.info("[qq] group human mention group={} member={} mentioned={} mentions={} content={}",
                         message.groupOpenid(), message.memberOpenid(), mentioned,
                         data.path("mentions").toString(), clipForLog(content, 80));
+            }
+            boolean mentionsSomeoneElse = hasOtherMention(data, conversationId);
+            if (mentionsSomeoneElse && !mentioned) {
+                // 机主明确 @ 了别人（姐姐/其他成员）且没叫笨鱼：让被叫的人回，笨鱼不抢答
+                addressed = false;
+                log.info("[qq] group human msg @someone else -> 笨鱼不抢答 group={} content={}",
+                        message.groupOpenid(), clipForLog(content, 60));
+            } else if (!mentioned && requireMention) {
+                addressed = false;
+            } else if (groupChatGovernor != null) {
+                // 动态节奏：普通消息受冷却/每分钟上限约束；被 @ 点名直接放行
+                com.liche.qqagent.agent.GroupChatGovernor.Decision decision =
+                        groupChatGovernor.tryAcquireHumanReply(conversationId, mentioned);
+                addressed = decision.allowed();
+                if (!addressed) {
+                    log.info("[qq] group human msg paced out group={} member={} mentioned={} reason={} content={}",
+                            message.groupOpenid(), message.memberOpenid(), mentioned,
+                            decision.reason(), clipForLog(content, 60));
+                }
+            } else {
+                addressed = true;
             }
         }
         if (!addressed) {
@@ -1756,20 +1777,45 @@ public class QqChannel implements ChatChannel {
     }
 
     /**
-     * 这条群消息有没有 @ 笨鱼（2026-12-15 补强）。
+     * 这条群消息有没有 @ 笨鱼（2026-12-15 重做）。
      *
-     * <p>QQ 全量模式的 @ 标记是 {@code <@member_openid>}（不是 appId），而 {@code mentions[]} 里
-     * 官方文档只保证有 {@code member_openid}/{@code bot}，不一定有 is_you。群里只有机主、姐姐、笨鱼，
-     * 所以用排除法：自己（回显里学到的 member_openid）／不是姐姐、也不是已知人类成员的 @ → 就是在叫笨鱼。
-     * 第一次 @姐姐 时如果还没见过她说话，可能被当成叫笨鱼（一次性）；她回一句后就能学到她的 member_openid。
+     * <p>实测（2026-12-15 20:36 群事件）：QQ 全量模式的 {@code mentions[]} 带 {@code is_you}（给笨鱼的那条是 true）
+     * 和 {@code member_openid}；正文里的 @ 标记是 {@code <@member_openid>}（不是 appId）。
+     * 判定顺序：① {@code addressedToSelf}（is_you / appId / openid / 正文标记）② 自己学到的 member_openid
+     * ③ 如果平台没给 is_you 字段，才用排除法（排除姐姐、已知人类、自己后剩下的 @ 算叫笨鱼）。
      */
-    private boolean mentionsSelf(JsonNode data, String content, String conversationId) {
+    private boolean mentionsSelf(JsonNode data, String conversationId) {
         if (QqMessageMapper.addressedToSelf(data, selfOpenid, appId)) {
             return true;
         }
         String self = selfMemberOpenids.get(conversationId);
         String sister = knownSisterMember(conversationId);
         java.util.Set<String> humans = humanMemberOpenids.getOrDefault(conversationId, java.util.Set.of());
+        if (self != null && !self.isBlank()) {
+            if (data.path("content").asText("").contains("<@" + self + ">")) {
+                return true;
+            }
+            for (JsonNode mention : data.path("mentions")) {
+                String mid = mention.path("member_openid").asText("");
+                if (mid.isBlank()) {
+                    mid = mention.path("id").asText("");
+                }
+                if (self.equals(mid)) {
+                    return true;
+                }
+            }
+        }
+        boolean platformMarkedIsYou = false;
+        for (JsonNode mention : data.path("mentions")) {
+            if (mention.has("is_you")) {
+                platformMarkedIsYou = true;
+                break;
+            }
+        }
+        if (platformMarkedIsYou) {
+            return false; // 平台明确标了 is_you（没标我就是没叫我）
+        }
+        // 平台没给 is_you 时的兜底：排除法
         java.util.regex.Matcher matcher = MENTION_MARKER.matcher(data.path("content").asText(""));
         while (matcher.find()) {
             String token = matcher.group(1);
@@ -1777,7 +1823,7 @@ public class QqChannel implements ChatChannel {
                     || token.equals(appId) || token.equals(selfOpenid)) {
                 continue;
             }
-            return true; // 不是姐姐、不是已知人类 → 只能是叫笨鱼
+            return true;
         }
         for (JsonNode mention : data.path("mentions")) {
             String mid = mention.path("member_openid").asText("");
@@ -1791,6 +1837,83 @@ public class QqChannel implements ChatChannel {
             return true;
         }
         return false;
+    }
+
+    /**
+     * 机主这条消息是不是明确 @ 了别人（比如姐姐）而不是笨鱼：用于"别抢答"。
+     * 只有平台标了 is_you 或我们能认出所有被 @ 的人时才能确定；拿不准就当没有（宁可接话也别装没听见）。
+     */
+    private boolean hasOtherMention(JsonNode data, String conversationId) {
+        boolean any = !data.path("mentions").isEmpty()
+                || MENTION_MARKER.matcher(data.path("content").asText("")).find();
+        if (!any) {
+            return false;
+        }
+        if (QqMessageMapper.addressedToSelf(data, selfOpenid, appId)) {
+            return false; // 也 @ 了笨鱼 → 不算"只叫别人"
+        }
+        boolean platformMarked = false;
+        boolean selfFound = false;
+        String self = selfMemberOpenids.get(conversationId);
+        String sister = knownSisterMember(conversationId);
+        java.util.Set<String> humans = humanMemberOpenids.getOrDefault(conversationId, java.util.Set.of());
+        for (JsonNode mention : data.path("mentions")) {
+            if (mention.has("is_you")) {
+                platformMarked = true;
+                if (mention.path("is_you").asBoolean(false)) {
+                    selfFound = true;
+                }
+                continue;
+            }
+            String mid = mention.path("member_openid").asText("");
+            if (mid.isBlank()) {
+                mid = mention.path("id").asText("");
+            }
+            if ((self != null && self.equals(mid)) || mid.equals(sister) || humans.contains(mid)
+                    || mid.equals(appId) || mid.equals(selfOpenid)) {
+                if (self != null && self.equals(mid)) {
+                    selfFound = true;
+                }
+            } else {
+                // 认不出的成员：可能是姐姐（还没学到她的 id）→ 不能确定就是别人
+                return false;
+            }
+        }
+        if (platformMarked) {
+            return !selfFound;
+        }
+        // 没 is_you 也没 mentions：只有正文标记时，能用排除法确定才返回 true
+        java.util.regex.Matcher matcher = MENTION_MARKER.matcher(data.path("content").asText(""));
+        while (matcher.find()) {
+            String token = matcher.group(1);
+            if ("all".equals(token)) {
+                continue;
+            }
+            if ((self != null && self.equals(token))) {
+                selfFound = true;
+            } else if (!token.equals(sister) && !humans.contains(token)
+                    && !token.equals(appId) && !token.equals(selfOpenid)) {
+                return false;
+            }
+        }
+        return selfFound ? false : true;
+    }
+
+    /** 平台标了 is_you 的 mention 就是笨鱼自己：顺手记下自己的群 member_openid（识别别人 @ 自己用） */
+    private void learnSelfMemberFromMentions(JsonNode data, String conversationId) {
+        for (JsonNode mention : data.path("mentions")) {
+            if (!mention.path("is_you").asBoolean(false)) {
+                continue;
+            }
+            String mid = mention.path("member_openid").asText("");
+            if (mid.isBlank()) {
+                mid = mention.path("id").asText("");
+            }
+            if (!mid.isBlank()) {
+                selfMemberOpenids.putIfAbsent(conversationId, mid);
+            }
+            return;
+        }
     }
 
     private static final java.util.regex.Pattern MENTION_MARKER =
@@ -1919,8 +2042,11 @@ public class QqChannel implements ChatChannel {
     }
 
     /**
-     * 2026-12-15：群聊里把模型写的 {@code @姐姐} 转成 QQ 的提及标记（姐姐的 AppID 来自设置）。
-     * 姐姐侧开了 requireMention 后，只有带这个标记的消息才会触发她。
+     * 2026-12-15：群聊里把模型写的 {@code @姐姐} 转成 QQ 的官方提及，把姐姐"叫进来"。
+     *
+     * <p>姐姐侧 requireMention=true（她只在被叫时开口）——所以这里的"邀请闸门"直接决定她的出现频率：
+     * 机主离线或离上次叫姐姐不到 {@code sisterInviteCooldownSeconds} 秒时，把 {@code @姐姐} 降级成纯文字
+     * 「姐姐」（不触发她）；一次回复最多真正叫一次（多写的也降级）。
      */
     private String localizeGroupMentions(String conversationId, String text) {
         if (text == null || text.isBlank() || !QqMessages.isGroup(conversationId) || agentSettingsService == null) {
@@ -1928,6 +2054,9 @@ public class QqChannel implements ChatChannel {
         }
         String sisterAppId = agentSettingsService.sisterBotAppId();
         if (sisterAppId == null || sisterAppId.isBlank()) {
+            return text;
+        }
+        if (!text.contains("@姐姐") && !text.contains("＠姐姐")) {
             return text;
         }
         String memberOpenid = sisterMemberOpenids.get(conversationId);
@@ -1938,7 +2067,48 @@ public class QqChannel implements ChatChannel {
         String marker = memberOpenid != null && !memberOpenid.isBlank()
                 ? "<qqbot-at-user id=\"" + memberOpenid.trim() + "\" />"
                 : "<@!" + sisterAppId.trim() + ">";
-        return text.replace("@姐姐", marker).replace("＠姐姐", marker);
+        boolean allowInvite = true;
+        String why = "ok";
+        if (groupChatGovernor != null) {
+            com.liche.qqagent.agent.GroupChatGovernor.Decision invite =
+                    groupChatGovernor.tryAcquireSisterInvite(conversationId);
+            allowInvite = invite.allowed();
+            why = invite.reason();
+        }
+        StringBuilder out = new StringBuilder();
+        boolean used = false;
+        int cursor = 0;
+        while (cursor < text.length()) {
+            int at = text.indexOf("@姐姐", cursor);
+            int full = text.indexOf("＠姐姐", cursor);
+            int next;
+            if (at < 0) {
+                next = full;
+            } else if (full < 0) {
+                next = at;
+            } else {
+                next = Math.min(at, full);
+            }
+            if (next < 0) {
+                out.append(text, cursor, text.length());
+                break;
+            }
+            out.append(text, cursor, next);
+            if (allowInvite && !used) {
+                out.append(marker);
+                used = true;
+            } else {
+                out.append("姐姐"); // 降级成纯文字：自然、不触发
+            }
+            cursor = next + 3; // "@姐姐" / "＠姐姐" 都是 3 个 char
+        }
+        if (used) {
+            log.info("[qq] group invite sister conv={} marker={}", conversationId,
+                    memberOpenid != null && !memberOpenid.isBlank() ? "official" : "legacy");
+        } else {
+            log.info("[qq] group invite sister downgraded conv={} reason={}", conversationId, why);
+        }
+        return out.toString();
     }
 
     private void rememberBotMessageId(String userId, String response) {

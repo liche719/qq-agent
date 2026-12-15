@@ -6,26 +6,25 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * 群聊里「机器人之间偶尔说说话」的闸门（2026-12-15）。
+ * 群聊节奏闸门（2026-12-15 重做）：不靠"你 @ 谁"来开关，而是按**在线状态 + 说话频率**动态调节。
  *
- * <p>为什么需要：两个机器人都在群里时，如果互相回复没有人管，很容易一来一回无限循环，
- * 或者机主一天没上线它们还在聊、白烧 API 额度。这里用的是**不对称的硬闸**：
+ * <p>三个维度：
  * <ul>
- *   <li>首先要是开了 {@code groupReplyBots}；</li>
- *   <li>机主最近 {@code groupBotChatHumanWindowMinutes} 分钟在群里说过话（否则视为离线，自动静默）；</li>
- *   <li>两次回机器人之间至少隔 {@code groupBotChatCooldownSeconds} 秒；</li>
- *   <li>机主最近一条消息之后，最多连续回机器人 {@code groupBotChatMaxChain} 次（机主一说话就重置）；</li>
- *   <li>每天最多 {@code groupBotChatDailyLimit} 次；</li>
- *   <li>没被 @/点名时，还要过 {@code groupBotChatChancePercent}% 的随机命中（"偶尔"）。</li>
+ *   <li><b>你在线吗</b>：机主最近 {@code groupBotChatHumanWindowMinutes} 分钟在群里说过话（或私聊过笨鱼）才算在线；
+ *       离线超窗后机器人之间自动静默。</li>
+ *   <li><b>你说得快不快</b>：笨鱼两次接话至少隔 {@code groupReplyCooldownSeconds} 秒（被点名可突破），
+ *       每分钟最多回 {@code groupMaxRepliesPerMinute} 条；你刷屏时它只回其中一部分，不会逐条秒回。</li>
+ *   <li><b>她们会不会聊起来没完</b>：回姐姐的话要过开关 + 冷却 + 连回上限 + 每日上限 + 未点名概率；
+ *       叫姐姐（@姐姐 把话递给她）也要过 {@code sisterInviteCooldownSeconds} 冷却与在线窗口，直接决定姐姐出现频率。</li>
  * </ul>
- * 被 @ 的消息也受冷却/连回/每日/活跃窗口约束——免得两个机器人互相 @ 死循环。
- *
- * <p>状态放内存：单实例足够；重启后"没有最近的人类消息"→ 默认静默，直到机主再次说话，这是更安全的一侧。
+ * 状态放内存：单实例足够；重启后"没有最近的人类消息"→ 默认静默，直到机主再次说话。
  */
 @Component
 public class GroupChatGovernor {
@@ -44,10 +43,13 @@ public class GroupChatGovernor {
 
     private static final class State {
         long lastHumanAt;
+        long lastReplyAt;
         long lastBotReplyAt;
+        long lastSisterInviteAt;
         int botRepliesSinceHuman;
         LocalDate day;
         int dailyCount;
+        final Deque<Long> replyTimes = new ArrayDeque<>();
     }
 
     private final AgentSettingsService settings;
@@ -57,7 +59,7 @@ public class GroupChatGovernor {
         this.settings = settings;
     }
 
-    /** 机主 / 人类在群里发了言：刷新活跃时间，并把"连续回机器人"计数归零 */
+    /** 人类在群里发了言：刷新活跃时间，并把"连续回机器人"计数归零 */
     public synchronized void recordHumanMessage(String conversationId) {
         if (conversationId == null || conversationId.isBlank()) {
             return;
@@ -67,8 +69,43 @@ public class GroupChatGovernor {
         state.botRepliesSinceHuman = 0;
     }
 
+    /** 私聊里机主说话也算"在线"（让群里姐妹知道你还在用 QQ） */
+    public synchronized void recordOwnerActivity(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return;
+        }
+        states.computeIfAbsent(conversationId, key -> new State()).lastHumanAt = System.currentTimeMillis();
+    }
+
     /**
-     * 要不要回这条机器人消息；允许时**当场记账**（cooldown/连回/每日次数）。
+     * 要不要回这条**人类**消息。普通消息受冷却 + 每分钟上限约束；被 @/点名则直接放行（但仍计入统计）。
+     */
+    public synchronized Decision tryAcquireHumanReply(String conversationId, boolean explicitlyMentioned) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return Decision.deny("缺会话");
+        }
+        long now = System.currentTimeMillis();
+        State state = states.computeIfAbsent(conversationId, key -> new State());
+        pruneReplyTimes(state, now);
+        if (explicitlyMentioned) {
+            recordReply(state, now);
+            return Decision.allow();
+        }
+        int cooldown = settings == null ? 0 : settings.groupReplyCooldownSeconds();
+        if (cooldown > 0 && state.lastReplyAt > 0 && now - state.lastReplyAt < cooldown * 1000L) {
+            long waitSeconds = (cooldown * 1000L - (now - state.lastReplyAt) + 999L) / 1000L;
+            return Decision.deny("离上次回复还差 " + waitSeconds + " 秒（冷却 " + cooldown + " 秒）");
+        }
+        int maxPerMinute = settings == null ? 0 : settings.groupMaxRepliesPerMinute();
+        if (maxPerMinute > 0 && state.replyTimes.size() >= maxPerMinute) {
+            return Decision.deny("这一分钟已经回了 " + state.replyTimes.size() + " 条（上限 " + maxPerMinute + "）");
+        }
+        recordReply(state, now);
+        return Decision.allow();
+    }
+
+    /**
+     * 要不要回这条**机器人**消息；允许时当场记账。
      *
      * @param explicitlyAddressed 这条机器人消息是否 @/点名了笨鱼
      */
@@ -91,6 +128,11 @@ public class GroupChatGovernor {
             if (idleMinutes > humanWindow) {
                 return Decision.deny("机主已经 " + idleMinutes + " 分钟没在群里说话，机器人自动静默");
             }
+        }
+        pruneReplyTimes(state, now);
+        int maxPerMinute = settings.groupMaxRepliesPerMinute();
+        if (maxPerMinute > 0 && state.replyTimes.size() >= maxPerMinute) {
+            return Decision.deny("这一分钟已经回了 " + state.replyTimes.size() + " 条（上限 " + maxPerMinute + "）");
         }
         int cooldownSeconds = settings.groupBotChatCooldownSeconds();
         if (cooldownSeconds > 0 && state.lastBotReplyAt > 0
@@ -123,9 +165,32 @@ public class GroupChatGovernor {
         state.lastBotReplyAt = now;
         state.botRepliesSinceHuman++;
         state.dailyCount++;
+        recordReply(state, now);
         log.info("[群聊闸门] 允许回机器人 conv={} mentioned={} 连回={}/{} 今日={}/{}",
                 conversationId, explicitlyAddressed, state.botRepliesSinceHuman, maxChain,
                 state.dailyCount, dailyLimit <= 0 ? "∞" : String.valueOf(dailyLimit));
+        return Decision.allow();
+    }
+
+    /**
+     * 能不能在回复里用 @姐姐 真正叫到她（invite）。一次回复最多叫一次；冷却/离线时会把 @姐姐 降级成纯文字「姐姐」。
+     */
+    public synchronized Decision tryAcquireSisterInvite(String conversationId) {
+        if (conversationId == null || conversationId.isBlank() || settings == null) {
+            return Decision.allow();
+        }
+        long now = System.currentTimeMillis();
+        State state = states.computeIfAbsent(conversationId, key -> new State());
+        int humanWindow = settings.groupBotChatHumanWindowMinutes();
+        if (humanWindow > 0 && (state.lastHumanAt <= 0 || now - state.lastHumanAt > humanWindow * 60_000L)) {
+            return Decision.deny("机主不在线（超过 " + humanWindow + " 分钟没说话），先不叫姐姐");
+        }
+        int cooldown = settings.sisterInviteCooldownSeconds();
+        if (cooldown > 0 && state.lastSisterInviteAt > 0 && now - state.lastSisterInviteAt < cooldown * 1000L) {
+            long waitSeconds = (cooldown * 1000L - (now - state.lastSisterInviteAt) + 999L) / 1000L;
+            return Decision.deny("离上次叫姐姐还差 " + waitSeconds + " 秒（冷却 " + cooldown + " 秒）");
+        }
+        state.lastSisterInviteAt = now;
         return Decision.allow();
     }
 
@@ -138,6 +203,17 @@ public class GroupChatGovernor {
     public synchronized void reset(String conversationId) {
         if (conversationId != null) {
             states.remove(conversationId);
+        }
+    }
+
+    private static void recordReply(State state, long now) {
+        state.lastReplyAt = now;
+        state.replyTimes.addLast(now);
+    }
+
+    private static void pruneReplyTimes(State state, long now) {
+        while (!state.replyTimes.isEmpty() && now - state.replyTimes.peekFirst() > 60_000L) {
+            state.replyTimes.removeFirst();
         }
     }
 }
