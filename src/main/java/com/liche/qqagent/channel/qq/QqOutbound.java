@@ -66,11 +66,16 @@ final class QqOutbound {
             deps.ensureToken().run();
             String targetMsgId = replyToMsgId == null || replyToMsgId.isBlank()
                     ? deps.lastMessageId().apply(userId) : replyToMsgId;
-            Long recvAt = replyToMsgId == null || replyToMsgId.isBlank()
-                    ? deps.lastReceivedAtOf().apply(userId) : deps.receivedAt().apply(userId, replyToMsgId);
-            withinWindow = targetMsgId != null
-                    && recvAt != null
-                    && (System.currentTimeMillis() - recvAt) < deps.passiveWindowMillis();
+            if (targetMsgId != null && targetMsgId.startsWith("event:")) {
+                // 2026-12-15：按钮点击（INTERACTION_CREATE）的回复凭 event_id 走被动回复，窗口查不到接收时间
+                withinWindow = true;
+            } else {
+                Long recvAt = replyToMsgId == null || replyToMsgId.isBlank()
+                        ? deps.lastReceivedAtOf().apply(userId) : deps.receivedAt().apply(userId, replyToMsgId);
+                withinWindow = targetMsgId != null
+                        && recvAt != null
+                        && (System.currentTimeMillis() - recvAt) < deps.passiveWindowMillis();
+            }
             if (!withinWindow) {
                 return sendProactive(userId, text, markdown);
             }

@@ -693,7 +693,9 @@ public class AgentOrchestrator {
                                 batch.botId(), batch.userId(), batch.replyToMsgId(), text),
                         line -> progressChannel.progressLine(
                                 batch.botId(), batch.userId(), batch.replyToMsgId(), line),
-                        TurnProgress.DEFAULT_MAX);
+                        TurnProgress.DEFAULT_MAX,
+                        (question, options) -> progressChannel.sendChoicePrompt(
+                                batch.botId(), batch.userId(), batch.replyToMsgId(), question, options));
             }
             try {
                 String agentContent = withGroupBackground(userId, batch, content);

@@ -19,6 +19,7 @@ public final class ToolCatalog {
     /** 提供方类 → 用户能看懂的能力名 */
     private static final Map<String, String> CATEGORY_BY_PROVIDER = Map.ofEntries(
             Map.entry("SayTool", "说话"),
+            Map.entry("AskUserChoiceTool", "说话"),
             Map.entry("SendVoiceTool", "语音"),
             Map.entry("DrawPictureTool", "画图"),
             Map.entry("SearchTool", "搜索"),

@@ -38,7 +38,13 @@ final class QqMessages {
             body.put("msg_type", 0);
         }
         if (replyToMsgId != null && !replyToMsgId.isBlank()) {
-            body.put("msg_id", replyToMsgId);
+            // 2026-12-15：按钮点击回调的后续回复用 event_id（QQ 交互回调的被动回复凭据）；
+            // 普通入站消息仍用 msg_id。
+            if (replyToMsgId.startsWith("event:")) {
+                body.put("event_id", replyToMsgId.substring("event:".length()));
+            } else {
+                body.put("msg_id", replyToMsgId);
+            }
             body.put("msg_seq", nextSeq.getAsInt());
         }
         return body;

@@ -65,6 +65,14 @@ public interface ChatChannel {
      * 发一条语音（2026-10-21）。参数是**音频的公网地址**，不是文件：QQ 的语音接口支持
      * {@code file_type=3} + {@code url}，由平台自己下载转码。不支持的通道返回 false，调用方退回文字。
      */
+    /**
+     * 发一道带选项按钮的选择题（2026-12-15）；不支持的通道返回 false，工具会退回文字提问。
+     */
+    default boolean sendChoicePrompt(String botId, String userId, String replyToMsgId, String text,
+                                     java.util.List<String> options) {
+        return false;
+    }
+
     default boolean sendVoiceReplyFrom(String botId, String userId, String replyToMsgId, String audioUrl) {
         return false;
     }

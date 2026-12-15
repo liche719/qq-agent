@@ -41,6 +41,12 @@ public final class TurnProgress {
     private TurnProgress() {
     }
 
+    /** 发一道带选项按钮的选择题（2026-12-15）：由通道实现，返回是否发出 */
+    @FunctionalInterface
+    public interface ChoiceSender {
+        boolean send(String question, java.util.List<String> options);
+    }
+
     static final class State {
         final Consumer<String> sender;
         /** 工具进度走这条通道（QQ 上是一条可更新的流式消息，最后撤回） */
@@ -50,12 +56,16 @@ public final class TurnProgress {
         /** 进度行数（流式消息内容只追加，不占被动回复额度） */
         final AtomicInteger progressLines = new AtomicInteger();
         final AtomicLong lastAt = new AtomicLong(0);
+        /** 选择题按钮通道；null = 该通道不支持 */
+        final ChoiceSender choiceSender;
 
-        State(Consumer<String> sender, Consumer<String> progressSender, int max, int alreadySent) {
+        State(Consumer<String> sender, Consumer<String> progressSender, int max, int alreadySent,
+              ChoiceSender choiceSender) {
             this.sender = sender;
             this.progressSender = progressSender;
             this.max = max;
             this.sent = new AtomicInteger(alreadySent);
+            this.choiceSender = choiceSender;
         }
     }
 
@@ -104,11 +114,17 @@ public final class TurnProgress {
      *                       为 null 时退化到普通发送，并受 {@code max} 限制
      */
     public static void install(Consumer<String> sender, Consumer<String> progressSender, int max) {
+        install(sender, progressSender, max, null);
+    }
+
+    /** 带选择题按钮通道的安装版本（2026-12-15） */
+    public static void install(Consumer<String> sender, Consumer<String> progressSender, int max,
+                               ChoiceSender choiceSender) {
         if (sender == null) {
             CURRENT.remove();
             return;
         }
-        CURRENT.set(new State(sender, progressSender, Math.max(1, Math.min(3, max)), 0));
+        CURRENT.set(new State(sender, progressSender, Math.max(1, Math.min(3, max)), 0, choiceSender));
     }
 
     /** 已经播报过几次（最终回复那边可以据此算还能发几条） */
@@ -193,6 +209,38 @@ public final class TurnProgress {
             log.info("工具进度提示（第 {} 次）：{}", state.sent.get(), message);
         } catch (RuntimeException exception) {
             log.warn("工具进度提示发送失败：{}", exception.getMessage());
+        }
+    }
+
+    /**
+     * 让工具发一道带按钮的选择题（2026-12-15）。
+     *
+     * @return 给模型看的一句话：发出去了 / 为什么没发（它会照实转述或改用文字问）
+     */
+    public static String askUser(String question, java.util.List<String> options) {
+        State state = CURRENT.get();
+        if (state == null) {
+            return "现在不是对话中，没有可以提问的对象——但这不代表对话结束。";
+        }
+        if (state.choiceSender == null) {
+            return "当前通道不支持按钮提问，请直接在回复里用文字问他。";
+        }
+        String cleaned = question == null ? "" : question.strip();
+        if (cleaned.isEmpty() || options == null || options.size() < 2) {
+            return "选择题至少要有问题和两个选项。";
+        }
+        try {
+            boolean sent = state.choiceSender.send(cleaned, options);
+            if (!sent) {
+                return "提问按钮没发出去（通道不支持或发送失败）；请直接在回复里用文字问他。";
+            }
+            state.sent.incrementAndGet();
+            log.info("已发送选择题（第 {} 条消息）：{}（{} 个选项）", state.sent.get(), cleaned, options.size());
+            return "已经把带按钮的问题发给他了；这一轮简短收尾即可（比如「你点一下或者回我数字都行」），"
+                    + "别在正文里重复列选项。";
+        } catch (RuntimeException exception) {
+            log.warn("发送选择题失败：{}", exception.getMessage());
+            return "提问按钮没发出去；请直接在回复里用文字问他。";
         }
     }
 

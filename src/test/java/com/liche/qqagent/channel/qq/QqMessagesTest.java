@@ -45,4 +45,14 @@ class QqMessagesTest {
         assertEquals("openid-1", QqMessages.targetOpenid(group));
         assertEquals("openid-1", QqMessages.targetOpenid("openid-1"));
     }
+
+    @Test
+    void eventReplyUsesEventIdInsteadOfMsgId() {
+        AtomicInteger seq = new AtomicInteger(7);
+        var body = QqMessages.body(json, "hi", false, "event:INTERACTION-1", seq::getAndIncrement);
+
+        assertEquals("INTERACTION-1", body.path("event_id").asText());
+        assertTrue(body.path("msg_id").isMissingNode(), "event_id 和 msg_id 不能同时带");
+        assertEquals(7, body.path("msg_seq").asInt());
+    }
 }

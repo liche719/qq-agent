@@ -164,4 +164,30 @@ class TurnProgressTest {
         TurnProgress.hint("遇到异常也要活着");
         assertEquals(0, TurnProgress.progressLineCount(), "失败行不计入");
     }
+
+    @Test
+    void askUserUsesChoiceSenderAndCountsOneMessage() {
+        List<String> sent = new ArrayList<>();
+        List<String> asked = new ArrayList<>();
+        TurnProgress.install(sent::add, null, 2,
+                (question, options) -> {
+                    asked.add(question + "|" + String.join(",", options));
+                    return true;
+                });
+
+        String result = TurnProgress.askUser("想喝什么", List.of("咖啡", "奶茶"));
+
+        assertTrue(result.contains("已经把带按钮的问题发给他"), result);
+        assertEquals(List.of("想喝什么|咖啡,奶茶"), asked);
+        assertEquals(1, TurnProgress.sentCount(), "题也占一条回复额度");
+    }
+
+    @Test
+    void askUserExplainsWhenChannelOrStateUnavailable() {
+        assertTrue(TurnProgress.askUser("问", List.of("A", "B")).contains("不是对话中"));
+        TurnProgress.install(text -> { }, 2);
+        assertTrue(TurnProgress.askUser("问", List.of("A", "B")).contains("不支持按钮"));
+        TurnProgress.install(text -> { }, null, 2, (question, options) -> false);
+        assertTrue(TurnProgress.askUser("问", List.of("A", "B")).contains("没发出去"));
+    }
 }

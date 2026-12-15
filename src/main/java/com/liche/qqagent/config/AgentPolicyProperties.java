@@ -17,6 +17,7 @@ public class AgentPolicyProperties {
             Map.entry("searchWeb", "搜索"),
             Map.entry("searchLatestWeb", "搜索"),
             Map.entry("readWebPage", "读取网页"),
+            Map.entry("askUserChoice", "问他一道选择题"),
             Map.entry("readBilibiliVideo", "看B站视频"),
             Map.entry("browseBilibili", "刷B站"),
             Map.entry("commentBilibili", "在B站发评论"),

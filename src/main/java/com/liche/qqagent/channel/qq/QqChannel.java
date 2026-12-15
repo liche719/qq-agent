@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.liche.qqagent.agent.AgentOrchestrator;
+import com.liche.qqagent.agent.ChoicePromptService;
 import com.liche.qqagent.agent.StreamReplySink;
 import com.liche.qqagent.channel.InboundMessage;
 import com.liche.qqagent.channel.InboundAttachment;
@@ -65,6 +66,9 @@ public class QqChannel implements ChatChannel {
     /** 运行时设置（2026-12-15）：面板改了「群聊仅回复 @ 机器人」立刻生效 */
     @Autowired(required = false)
     private com.liche.qqagent.config.AgentSettingsService agentSettingsService;
+    /** 待答选择题（2026-12-15）：发按钮题时登记、点击回调时认领 */
+    @Autowired(required = false)
+    private ChoicePromptService choicePrompts;
     private final long apiConnectTimeoutSeconds;
     private final long apiReadTimeoutSeconds;
     private final long websocketConnectTimeoutSeconds;
@@ -697,6 +701,8 @@ public class QqChannel implements ChatChannel {
             configureC2cCustomMenu();
         } else if ("C2C_MESSAGE_CREATE".equals(event)) {
             handleC2cMessage(node.path("d"));
+        } else if ("INTERACTION_CREATE".equals(event)) {
+            handleInteraction(node.path("d"));
         } else if (("GROUP_AT_MESSAGE_CREATE".equals(event) || "GROUP_MESSAGE_CREATE".equals(event))
                 && groupEnabled) {
             // 2026-12-15：QQ 群开了「全量消息模式」后，所有群消息都走 GROUP_MESSAGE_CREATE（不限于 @ 机器人）。
@@ -755,6 +761,9 @@ public class QqChannel implements ChatChannel {
         // 先记住被动窗口再处理「继续」：分页回复同样是对这条 msg_id 的被动回复，
         // 原来放在后面会让每一页都走主动消息（白耗主动配额，配额用光后分页直接发不出去）
         rememberReplyWindow(openid, msgId);
+        if (choicePrompts != null) {
+            choicePrompts.cancel(openid);
+        }
         if (handleContinuationRequest(openid, content, data.path("id").asText(""))) return;
         pendingPages.remove(openid);
         startTyping(openid);
@@ -900,6 +909,9 @@ public class QqChannel implements ChatChannel {
             return;
         }
         pendingPages.remove(conversationId);
+        if (choicePrompts != null) {
+            choicePrompts.cancel(conversationId);
+        }
         // 2026-12-15 群聊补齐：引用消息和私聊同一条链路（缓存 + 回查按群路径）
         quoteCache.remember(conversationId, msgId, content, images, payload.attachments());
         QqQuoteMessage quote = quoteCache.resolve(conversationId, data);
@@ -932,6 +944,139 @@ public class QqChannel implements ChatChannel {
         java.util.Set<String> allowed = agentSettingsService.allowedGroupOpenids();
         return allowed.isEmpty() || allowed.contains(groupOpenid)
                 || allowed.contains(QqMessages.groupConversationId(groupOpenid));
+    }
+
+    /**
+     * 按钮点击回调（2026-12-15）：INTERACTION_CREATE（type=11 内联键盘）。
+     *
+     * <p>解码 button_data（{@code {"t":"choice","q":"<问题id>","i":<下标>}}），校验是当前会话未过期的题，
+     * ack 之后把「点了哪个选项」当成一条新的用户消息交给 Agent 继续；后续回复用 event_id 走被动回复。
+     */
+    private void handleInteraction(JsonNode data) {
+        String interactionId = data.path("id").asText("");
+        if (interactionId.isBlank()) {
+            return;
+        }
+        String groupOpenid = data.path("group_openid").asText("");
+        String userOpenid = data.path("user_openid").asText("");
+        if (userOpenid.isBlank()) {
+            userOpenid = data.path("data").path("resolved").path("user_openid").asText("");
+        }
+        boolean group = !groupOpenid.isBlank();
+        String conversationId = group ? QqMessages.groupConversationId(groupOpenid) : userOpenid;
+        String memberOpenid = group ? data.path("group_member_openid").asText("") : userOpenid;
+        String buttonData = data.path("data").path("resolved").path("button_data").asText("");
+        boolean handled = false;
+        boolean acknowledged = false;
+        if (!conversationId.isBlank() && !buttonData.isBlank() && choicePrompts != null) {
+            try {
+                QqChoices.ChoiceClick click = QqChoices.decodeButtonData(objectMapper, buttonData);
+                if (click != null) {
+                    ChoicePromptService.Choice choice =
+                            choicePrompts.claim(conversationId, click.questionId(), click.optionIndex());
+                    if (choice != null) {
+                        handled = true;
+                        // 平台要求 3 秒内 ack；先 ack（内存校验完立刻应答），再交给 Agent（入队/DB 可能更慢）
+                        ackInteraction(interactionId, 0);
+                        acknowledged = true;
+                        String label = group && !memberOpenid.isBlank() ? memberOpenid : "他";
+                        String content = group
+                                ? "【群成员 " + label + "】" + choice.label()
+                                : choice.label();
+                        // 合成 msgId 带 event: 前缀：后面这一轮的回复会带 event_id 走被动回复
+                        InboundMessage inbound = InboundMessage.text("event:" + interactionId, conversationId,
+                                content, "qq", "qq", System.currentTimeMillis());
+                        log.info("[qq] interaction choice group={} label={}", groupOpenid, choice.label());
+                        orchestrator.onInbound(inbound);
+                    }
+                }
+            } catch (RuntimeException exception) {
+                log.warn("[qq] interaction decode failed id={}: {}", interactionId, exception.getMessage());
+            }
+        }
+        if (!acknowledged) {
+            ackInteraction(interactionId, handled ? 0 : 3);
+        }
+        log.info("[qq] interaction id={} type={} handled={} user={} group={}", interactionId,
+                data.path("type").asInt(0), handled, userOpenid, groupOpenid);
+    }
+
+    /** 应答按钮交互（不 ack 平台会重推/报错）；老域名与 /v2 前缀各试一次，失败只记日志 */
+    private void ackInteraction(String interactionId, int code) {
+        try {
+            ensureToken();
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("code", code);
+            String[] paths = {"/interactions/{id}", "/v2/interactions/{id}"};
+            Exception last = null;
+            for (String path : paths) {
+                try {
+                    buildRestClient(apiBase).put().uri(path, interactionId)
+                            .header("Authorization", "QQBot " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(body.toString())
+                            .retrieve().toBodilessEntity();
+                    return;
+                } catch (Exception exception) {
+                    last = exception;
+                }
+            }
+            log.warn("[qq] interaction ack failed id={}: {}", interactionId,
+                    last == null ? "" : last.getMessage());
+        } catch (Exception exception) {
+            log.warn("[qq] interaction ack failed id={}: {}", interactionId, exception.getMessage());
+        }
+    }
+
+    /** 发带按钮的选择题（2026-12-15）：先登记待答题，再发消息；按钮消息失败就退回纯文字提问 */
+    @Override
+    public boolean sendChoicePrompt(String botId, String userId, String replyToMsgId, String text,
+                                    java.util.List<String> options) {
+        if (userId == null || userId.isBlank() || text == null || text.isBlank()
+                || options == null || options.isEmpty() || choicePrompts == null) {
+            return false;
+        }
+        String questionId = choicePrompts.register(userId, text, options);
+        String messageText = QqChoices.formatQuestion(text, options);
+        ObjectNode keyboard = QqChoices.keyboard(objectMapper, questionId, options);
+        if (postChoiceMessage(userId, replyToMsgId, messageText, keyboard)) {
+            log.info("[qq] choice prompt sent user={} qid={} options={}", userId, questionId, options.size());
+            return true;
+        }
+        log.warn("[qq] choice keyboard send failed, fallback to plain text user={}", userId);
+        choicePrompts.remove(questionId);
+        return sendTextReplyResultFrom(botId, userId, replyToMsgId, messageText);
+    }
+
+    private boolean postChoiceMessage(String conversationId, String replyToMsgId, String text, ObjectNode keyboard) {
+        try {
+            ensureToken();
+            ObjectNode body = objectMapper.createObjectNode();
+            // 2026-12-15：QQ 只有 markdown 消息能挂消息按钮（官方限制；content 与 markdown 互斥）
+            body.putObject("markdown").put("content", text);
+            body.put("msg_type", 2);
+            body.set("keyboard", keyboard);
+            if (replyToMsgId != null && !replyToMsgId.isBlank()) {
+                if (replyToMsgId.startsWith("event:")) {
+                    body.put("event_id", replyToMsgId.substring("event:".length()));
+                } else {
+                    body.put("msg_id", replyToMsgId);
+                }
+                body.put("msg_seq", messageSequence.next());
+            }
+            buildRestClient(apiBase).post()
+                    .uri(QqMessageSender.path(conversationId), QqMessages.targetOpenid(conversationId))
+                    .header("Authorization", "QQBot " + accessToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body.toString())
+                    .retrieve().body(String.class);
+            return true;
+        } catch (Exception exception) {
+            apiErrorCount.incrementAndGet();
+            recordApiError(exception);
+            log.warn("[qq] choice message failed user={}: {}", conversationId, exception.getMessage());
+            return false;
+        }
     }
 
     private void rememberReplyWindow(String conversationId, String messageId) {
