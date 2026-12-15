@@ -21,6 +21,9 @@
 - 笨鱼回复里的 `@姐姐` 改为 QQ 官方群 @ 标记 `<qqbot-at-user id="member_openid" />`（markdown 消息），
   未学到 member_openid 前退回旧标记；含提及标记的消息强制走 markdown（msg_type=2）
 - 群聊 bot 消息增加一条 info 日志（是否被点名/闸门放行/原因/内容摘要），便于排查互聊
+- 全量模式下 @ 笨鱼用**排除法**识别：正文 `<@member_openid>` / `mentions[]` 里排除姐姐、已知人类成员、自己后剩下的 @
+  就是叫笨鱼（QQ 的 group mentions 未必带 is_you；第一次 @姐姐 若还没学到她的 id 可能一次性被当成叫笨鱼，之后自动学会）
+- human mention 也记一条 info 日志（mentioned/mentions 原文/内容摘要），方便核对 @ 命中
 - 姐姐 `groupPrompt` 补一句：想叫妹妹就写「笨鱼」或「@笨鱼」；`requireMention: true`
 - 测试：全量 602 通过（2 skipped）；提交 `2315730`
 

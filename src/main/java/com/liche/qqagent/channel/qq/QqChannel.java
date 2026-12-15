@@ -236,6 +236,8 @@ public class QqChannel implements ChatChannel {
     private final ConcurrentMap<String, String> selfMemberOpenids = new ConcurrentHashMap<>();
     /** 群会话 → 姐姐的群 member_openid（从她的消息学习；用于 @姐姐 转官方提及） */
     private final ConcurrentMap<String, String> sisterMemberOpenids = new ConcurrentHashMap<>();
+    /** 群会话 → 已知人类成员的 member_openid（@ 排除法用：不是姐姐、不是人类，才是笨鱼） */
+    private final ConcurrentMap<String, java.util.Set<String>> humanMemberOpenids = new ConcurrentHashMap<>();
     /** conversationId + msgId -> 接收时间，用于指定消息的被动回复窗口判断。 */
     /** userId -> 输入状态续期任务 */
     private final ConcurrentMap<String, ScheduledFuture<?>> typingTasks = new ConcurrentHashMap<>();
@@ -879,6 +881,10 @@ public class QqChannel implements ChatChannel {
                 rememberSisterMember(conversationId, message.memberOpenid());
             }
         } else {
+            if (!message.memberOpenid().isBlank()) {
+                humanMemberOpenids.computeIfAbsent(conversationId,
+                        key -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(message.memberOpenid());
+            }
             if (groupChatGovernor != null) {
                 groupChatGovernor.recordHumanMessage(conversationId);
             }
@@ -897,8 +903,7 @@ public class QqChannel implements ChatChannel {
         if (groupHistoryStore != null && !content.isBlank()) {
             groupHistoryStore.record(conversationId, message.messageId(), speaker, content, message.bot());
         }
-        boolean mentioned = atEvent || QqMessageMapper.addressedToSelf(data, selfOpenid, appId)
-                || mentionsSelfMember(data, conversationId)
+        boolean mentioned = atEvent || mentionsSelf(data, content, conversationId)
                 || (message.bot() && content.contains("笨鱼"));
         boolean requireMention = agentSettingsService != null
                 ? agentSettingsService.groupRequireMention() : groupRequireMention;
@@ -917,6 +922,11 @@ public class QqChannel implements ChatChannel {
             }
         } else {
             addressed = mentioned || !requireMention;
+            if (!data.path("mentions").isEmpty()) {
+                log.info("[qq] group human mention group={} member={} mentioned={} mentions={} content={}",
+                        message.groupOpenid(), message.memberOpenid(), mentioned,
+                        data.path("mentions").toString(), clipForLog(content, 80));
+            }
         }
         if (!addressed) {
             log.debug("[qq] group message ignored (not addressed) group={} bot={}",
@@ -1745,25 +1755,53 @@ public class QqChannel implements ChatChannel {
         return text != null && (text.contains("qqbot-at-user") || text.contains("<@!"));
     }
 
-    /** 记忆里有没有「别人 @ 了笨鱼」：QQ 群 @ 标记用的是 member_openid（不是 appId） */
-    private boolean mentionsSelfMember(JsonNode data, String conversationId) {
-        String selfMember = selfMemberOpenids.get(conversationId);
-        if (selfMember == null || selfMember.isBlank()) {
-            return false;
-        }
-        if (data.path("content").asText("").contains("<@" + selfMember + ">")) {
+    /**
+     * 这条群消息有没有 @ 笨鱼（2026-12-15 补强）。
+     *
+     * <p>QQ 全量模式的 @ 标记是 {@code <@member_openid>}（不是 appId），而 {@code mentions[]} 里
+     * 官方文档只保证有 {@code member_openid}/{@code bot}，不一定有 is_you。群里只有机主、姐姐、笨鱼，
+     * 所以用排除法：自己（回显里学到的 member_openid）／不是姐姐、也不是已知人类成员的 @ → 就是在叫笨鱼。
+     * 第一次 @姐姐 时如果还没见过她说话，可能被当成叫笨鱼（一次性）；她回一句后就能学到她的 member_openid。
+     */
+    private boolean mentionsSelf(JsonNode data, String content, String conversationId) {
+        if (QqMessageMapper.addressedToSelf(data, selfOpenid, appId)) {
             return true;
+        }
+        String self = selfMemberOpenids.get(conversationId);
+        String sister = knownSisterMember(conversationId);
+        java.util.Set<String> humans = humanMemberOpenids.getOrDefault(conversationId, java.util.Set.of());
+        java.util.regex.Matcher matcher = MENTION_MARKER.matcher(data.path("content").asText(""));
+        while (matcher.find()) {
+            String token = matcher.group(1);
+            if ("all".equals(token) || token.equals(sister) || humans.contains(token)
+                    || token.equals(appId) || token.equals(selfOpenid)) {
+                continue;
+            }
+            return true; // 不是姐姐、不是已知人类 → 只能是叫笨鱼
         }
         for (JsonNode mention : data.path("mentions")) {
             String mid = mention.path("member_openid").asText("");
             if (mid.isBlank()) {
                 mid = mention.path("id").asText("");
             }
-            if (selfMember.equals(mid)) {
-                return true;
+            if (mid.isBlank() || "all".equals(mid) || mid.equals(sister) || humans.contains(mid)
+                    || mid.equals(appId) || mid.equals(selfOpenid)) {
+                continue;
             }
+            return true;
         }
         return false;
+    }
+
+    private static final java.util.regex.Pattern MENTION_MARKER =
+            java.util.regex.Pattern.compile("<@!?([0-9A-Za-z_\\-]+)>");
+
+    private String knownSisterMember(String conversationId) {
+        String sister = sisterMemberOpenids.get(conversationId);
+        if (sister == null || sister.isBlank()) {
+            sister = agentSettingsService == null ? "" : agentSettingsService.sisterBotMemberOpenid();
+        }
+        return sister == null ? "" : sister;
     }
 
     /** 学到姐姐的群 member_openid：内存记一份，同时持久化到设置（重启后也能直接 @姐姐） */
