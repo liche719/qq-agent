@@ -900,6 +900,9 @@ public class QqChannel implements ChatChannel {
         trimConversationCache();
         trimMessageCache();
         quoteCache.trim();
+        if (groupHistoryStore != null) {
+            groupHistoryStore.prune();
+        }
     }
 
     private void trimConversationCache() {

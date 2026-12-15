@@ -87,4 +87,16 @@ public class GroupHistoryStore {
             groups.remove(conversationId);
         }
     }
+
+    /** 清掉超过 TTL 的群（QqChannel 的定时清理顺手调用，避免群记录只增不减） */
+    public void prune() {
+        long cutoff = System.currentTimeMillis() - TTL_MILLIS;
+        groups.entrySet().removeIf(entry -> {
+            Deque<Line> deque = entry.getValue();
+            synchronized (deque) {
+                deque.removeIf(line -> line.atMillis() < cutoff);
+                return deque.isEmpty();
+            }
+        });
+    }
 }

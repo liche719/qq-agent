@@ -20,6 +20,7 @@
   - 新增 `GroupHistoryStore`（环形缓冲，默认 10 条）：所有群消息都记（含另一个 bot 的），
     被 @ 时作为背景垫进模型输入，命令识别仍用原文
   - 新配置：`qq.group-require-mention`（默认 true；false=全量模式下人类消息都回）、`qq.group-history-limit`
+  - 群历史缓冲随 QqChannel 定时清理（超时/空群移除）
 - 测试：`QqMessageMapperTest` 重写 4、`GroupHistoryStoreTest` 3、`AgentOrchestratorGroupTest` 3；
   全量 492 通过（2 skipped）
 - **提交** `03bef29`
