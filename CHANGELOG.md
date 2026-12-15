@@ -13,6 +13,35 @@
 
 ## 2026-12-15
 
+### 交互按钮（askUserChoice 选择题）
+- 新工具 `askUserChoice(question, options)`（options 用 `|` 分隔，2~6 个）：发 QQ 内联键盘选择题（markdown + keyboard），
+  不阻塞本轮；用户点按钮或回编号/文字后作为新消息继续一轮
+- 新增 `ChoicePromptService`（内存待答题，15 分钟过期；同会话新题顶旧题；新消息进来旧卡作废）
+- `INTERACTION_CREATE` 处理：先 ack（`PUT /interactions/{id}`，/v2 兜底）再入队；旧卡/重复/过期 ack 3；
+  交互后续回复用 `event_id` 被动回复（`QqMessages`/`QqOutbound` 支持 `event:` 锚点）
+- 按钮发送失败自动退回纯文本提问
+- 测试：`QqChoicesTest` 4、`ChoicePromptServiceTest` 5、`TurnProgressTest` +2、`QqMessagesTest` +1；
+  全量 592 通过（2 skipped）
+- **提交** `0e5fb78`
+
+### B站链路审计 + 70 条单测
+- 回复列表：楼中楼用 `root_rpid` 查根评论、只收 `parentRpid==rpid`、补 `myMid` 过滤、去重、
+  全失败不再误报“没人回复”
+- 短链跳转：`HttpUrl` 解析 + host 精确校验（防 evil.com?next=bilibili.com / 后缀仿冒）；
+  畸形 URL 归为确定性失败
+- 字幕优先级：人工中文 → AI 中文 → 其他人工 → 第一条；按标题搜索接口失败不再误报“没搜到”
+- 读视频：字幕失败降级不拖死看画面/抽帧；分P缺失分支补上简介；评论护栏链接检查大小写绕过；
+  扫码 `qrcode_key` URL 转义；Cookie 逻辑去重
+- 测试：新增 9 个测试类 70 条；全量 592 通过（2 skipped）
+- **提交** `f6ae3af`
+
+### 设置页新增「回复与进度」开关
+- `AgentSettingsService` 新增 `toolProgressEnabled` / `replySplitEnabled` / `streamingEnabled`；
+  `ToolStatusService.push` 与 `ReplySplitter.active/disablesStream/split` 改为动态读设置；
+  `AdminPanelController` 设置页加「回复与进度」表单
+- 测试：`AgentSettingsServiceTest` +1、`AdminPanelControllerTest` 扩展
+- **提交** `e96d5fc`
+
 ### 面板「设置」页签（可视化调配置）+ 记忆周报按钮
 - `GET /api/admin/panels` 新增 descriptor 页签「设置」（前端已有通用表单组件，**不用重建前端**）：
   群聊设置（仅回复 @ / 沿用主人设与记忆 / 历史条数 / 群聊补充提示词）、消息处理方式（排队/插话）、
