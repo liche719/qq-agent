@@ -13,6 +13,20 @@
 
 ## 2026-12-15
 
+### 运行时设置后台（参考 dsh-qqbot 设置页）
+- 新增表 `agent_setting`（`deploy/postgres/V34__agent_setting.sql`，线上已先建表）+
+  `AgentSetting` / `AgentSettingRepository` / `AgentSettingsService`
+- 管理接口：`GET /api/admin/settings`（当前值/默认值/是否覆盖/标签/类型/选项），
+  `POST /api/admin/settings` 保存（值为 null 恢复默认）；改完立刻生效、不用重启
+- 设置项：群聊仅回复 @ 机器人、群聊沿用主人设/记忆、群聊历史上下文条数(0~50)、
+  消息处理方式（interrupt 插话 / queue 排队）、群聊补充提示词、私聊补充提示词
+- 生效位置：`QqChannel` 的 @ 门控、`GroupIdentityResolver`、`AgentOrchestrator`
+  （群历史条数 / 补充提示词 / 插话排队）
+- 配置默认值新增 `qq.direct-prompt` / `qq.group-prompt` / `qq.message-handling-mode`（compose 同步透传）
+- 测试：`AgentSettingsServiceTest` 6、`GroupIdentityResolverTest` +1、`AgentOrchestratorGroupTest` +2；
+  全量 501 通过（2 skipped）
+- **提交** `21ca3b9`
+
 ### 笨鱼群聊 · 切到正式网关（QQ_SANDBOX=false）
 - 现象：群里 @笨鱼 没有任何事件到达（日志只有私聊与 INTERACTION）
 - 根因：QQ 开放平台群白名单提示「只有企业开发者才可以」；而姐姐的 dsh-qqbot 插件走新域名
