@@ -13,6 +13,16 @@
 
 ## 2026-12-15
 
+### 收尾上一轮遗留项（B站/搜索/抽帧）
+- 抽帧联系表帧范围按真实分组（`VideoFrameService.tilesPerSheet()=12`），不再 `ceil` 反推
+- `DeepSeekSearchClient` 新增 `searchWithOutcome` 区分失败与空结果；`BiliDigTool` 搜索接口失败不再说“没找到”；
+  `SearchTool` 两者都没结果时明确说明 DS 失败原因
+- `BiliCommentGuard`：`token`/`password` 按独立单词拦（`tokens` 放行），`密码学` 放行
+- `commentBilibili`：已发出后记账/计数异常不再改写成“发送失败”
+- `BilibiliClient.replies` 支持分页拉取（ps=20，pn 递增到 limit）
+- 读视频分P越界提示“第 X P 不存在…读的是第 1 P”
+- 测试新增 4 条；全量 597 通过（2 skipped）。
+
 ### 交互按钮（askUserChoice 选择题）
 - 新工具 `askUserChoice(question, options)`（options 用 `|` 分隔，2~6 个）：发 QQ 内联键盘选择题（markdown + keyboard），
   不阻塞本轮；用户点按钮或回编号/文字后作为新消息继续一轮
