@@ -54,7 +54,7 @@ public class GroupChatGovernor {
 
     private static final class State {
         long lastHumanAt;
-        long lastReplyAt;
+        long lastHumanReplyAt;
         long lastBotReplyAt;
         String hourKey;
         int hourQuota;
@@ -97,19 +97,20 @@ public class GroupChatGovernor {
         long now = System.currentTimeMillis();
         State state = state(conversationId, now);
         if (direct) {
-            state.lastReplyAt = now;
+            state.lastHumanReplyAt = now;
             return Decision.allow();
         }
+        // 回机主的间隔只看"上次回机主"——回姐姐的话/冒泡不占也不拖慢回机主的节奏
         int cooldown = settings == null ? 0 : settings.groupReplyCooldownSeconds();
-        if (cooldown > 0 && state.lastReplyAt > 0 && now - state.lastReplyAt < cooldown * 1000L) {
-            long waitSeconds = (cooldown * 1000L - (now - state.lastReplyAt) + 999L) / 1000L;
-            return Decision.deny("离上次回复还差 " + waitSeconds + " 秒（间隔 " + cooldown + " 秒）");
+        if (cooldown > 0 && state.lastHumanReplyAt > 0 && now - state.lastHumanReplyAt < cooldown * 1000L) {
+            long waitSeconds = (cooldown * 1000L - (now - state.lastHumanReplyAt) + 999L) / 1000L;
+            return Decision.deny("离上次回机主还差 " + waitSeconds + " 秒（间隔 " + cooldown + " 秒）");
         }
         int skipChance = settings == null ? 0 : settings.groupHumanSkipPercent();
         if (skipChance > 0 && random.nextInt(100) < skipChance) {
             return Decision.deny("这轮有点不想回/在忙（随机 " + skipChance + "%）");
         }
-        state.lastReplyAt = now;
+        state.lastHumanReplyAt = now;
         return Decision.allow();
     }
 
@@ -151,7 +152,6 @@ public class GroupChatGovernor {
             }
         }
         state.lastBotReplyAt = now;
-        state.lastReplyAt = now;
         state.hourUsed++;
         log.info("[群聊闸门] 允许回机器人 conv={} mentioned={} 本小时自主={}/{}",
                 conversationId, explicitlyAddressed, state.hourUsed, state.hourQuota);

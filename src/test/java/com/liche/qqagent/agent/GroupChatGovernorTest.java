@@ -50,6 +50,18 @@ class GroupChatGovernorTest {
     }
 
     @Test
+    void botReplyDoesNotBlockHumanReply() {
+        AgentSettingsService settings = fixedQuota(settings(), 10);
+        when(settings.groupReplyCooldownSeconds()).thenReturn(6);
+        GroupChatGovernor governor = new GroupChatGovernor(settings);
+        governor.recordHumanMessage(CONV);
+        assertTrue(governor.tryAcquireBotReply(CONV, true).allowed(), "先回姐姐一句");
+        assertTrue(governor.tryAcquireHumanReply(CONV, false).allowed(),
+                "回姐姐的话不该吃掉回机主的冷却（机主发消息优先）");
+        assertFalse(governor.tryAcquireHumanReply(CONV, false).allowed(), "回机主自己的 6s 间隔仍生效");
+    }
+
+    @Test
     void humanRepliesDoNotConsumeAutonomousQuotaAndIgnoreZeroQuota() {
         AgentSettingsService settings = fixedQuota(settings(), 0);
         GroupChatGovernor governor = new GroupChatGovernor(settings);

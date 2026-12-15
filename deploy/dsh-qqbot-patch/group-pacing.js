@@ -56,7 +56,7 @@ function stateFor(groupOpenid, options) {
     if (state === undefined) {
         state = {
             lastHumanAt: 0,
-            lastReplyAt: 0,
+            lastHumanReplyAt: 0,
             lastBotReplyAt: 0,
             hourKey: '',
             hourQuota: 0,
@@ -227,7 +227,8 @@ export function groupPacing(config) {
                 const direct = isDirect(msg, content, appId, selfNames);
                 if (!direct) {
                     const cooldown = options.replyCooldownSeconds;
-                    if (cooldown > 0 && state.lastReplyAt > 0 && now - state.lastReplyAt < cooldown * 1000) {
+                    // 回机主的间隔只看"上次回机主"——回妹妹的话不拖慢回机主
+                    if (cooldown > 0 && state.lastHumanReplyAt > 0 && now - state.lastHumanReplyAt < cooldown * 1000) {
                         ctx.stop?.('group-pacing:cooldown');
                         return;
                     }
@@ -237,7 +238,7 @@ export function groupPacing(config) {
                         return;
                     }
                 }
-                state.lastReplyAt = now;
+                state.lastHumanReplyAt = now;
                 planDelay(groupOpenid, options);
                 // 40% 概率给提示词塞一句"这轮可以顺口叫上妹妹"（直接写名字，不用 @）
                 const callChance = options.callSisterChancePercent;
@@ -276,7 +277,6 @@ export function groupPacing(config) {
                 }
             }
             state.lastBotReplyAt = now;
-            state.lastReplyAt = now;
             state.hourUsed++;
             planDelay(groupOpenid, options);
             passed = true;

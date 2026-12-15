@@ -903,7 +903,8 @@ public class QqChannel implements ChatChannel {
             groupHistoryStore.record(conversationId, message.messageId(), speaker, content, message.bot());
         }
         learnSelfMemberFromMentions(data, conversationId);
-        boolean namedSelf = content.contains("小汐") || content.contains("知汐") || content.contains("笨鱼");
+        boolean namedSelf = content.contains("小汐") || content.contains("知汐") || content.contains("笨鱼")
+                || (message.bot() && content.contains("妹妹"));
         boolean mentioned = atEvent || mentionsSelf(data, conversationId)
                 || (message.bot() && namedSelf);
         boolean requireMention = agentSettingsService != null
