@@ -86,9 +86,10 @@ public class GroupChatGovernor {
     }
 
     /**
-     * 要不要回这条**人类**消息。
+     * 回哥哥的消息：小汐是**保底**——普通消息一律要回（没有随机不回）；@ 或叫名字必回；
+     * 唯一会"晚一点"的情况是 6s 最小间隔——由 QqChannel 挂起并在间隔到了以后补回（不丢消息）。
      *
-     * @param direct 是否 @ 了笨鱼 / 直接叫了她的名字（必回，不受间隔与"不想回"随机影响）
+     * @param direct 是否 @ 了小汐 / 直接叫了她的名字（不受间隔限制）
      */
     public synchronized Decision tryAcquireHumanReply(String conversationId, boolean direct) {
         if (conversationId == null || conversationId.isBlank()) {
@@ -100,18 +101,31 @@ public class GroupChatGovernor {
             state.lastHumanReplyAt = now;
             return Decision.allow();
         }
-        // 回机主的间隔只看"上次回机主"——回姐姐的话/冒泡不占也不拖慢回机主的节奏
+        // 回哥哥的间隔只看"上次回哥哥"——回姐姐的话/冒泡不占也不拖慢回哥哥的节奏
         int cooldown = settings == null ? 0 : settings.groupReplyCooldownSeconds();
         if (cooldown > 0 && state.lastHumanReplyAt > 0 && now - state.lastHumanReplyAt < cooldown * 1000L) {
             long waitSeconds = (cooldown * 1000L - (now - state.lastHumanReplyAt) + 999L) / 1000L;
-            return Decision.deny("离上次回机主还差 " + waitSeconds + " 秒（间隔 " + cooldown + " 秒）");
-        }
-        int skipChance = settings == null ? 0 : settings.groupHumanSkipPercent();
-        if (skipChance > 0 && random.nextInt(100) < skipChance) {
-            return Decision.deny("这轮有点不想回/在忙（随机 " + skipChance + "%）");
+            return Decision.deny("离上次回哥哥还差 " + waitSeconds + " 秒（间隔 " + cooldown + " 秒）");
         }
         state.lastHumanReplyAt = now;
         return Decision.allow();
+    }
+
+    /** 离"能回普通消息"还差多少毫秒（0 = 现在就能回）；QqChannel 用它决定挂起还是立即回 */
+    public synchronized long humanCooldownRemainingMillis(String conversationId) {
+        if (conversationId == null || conversationId.isBlank() || settings == null) {
+            return 0L;
+        }
+        int cooldown = settings.groupReplyCooldownSeconds();
+        if (cooldown <= 0) {
+            return 0L;
+        }
+        State state = states.get(conversationId);
+        if (state == null || state.lastHumanReplyAt <= 0) {
+            return 0L;
+        }
+        long remaining = state.lastHumanReplyAt + cooldown * 1000L - System.currentTimeMillis();
+        return Math.max(0L, remaining);
     }
 
     /** 要不要回这条**机器人**消息；允许时当场消耗 1 条自主额度。 */

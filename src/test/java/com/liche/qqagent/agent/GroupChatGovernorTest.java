@@ -22,7 +22,6 @@ class GroupChatGovernorTest {
         AgentSettingsService settings = mock(AgentSettingsService.class);
         when(settings.groupReplyBots()).thenReturn(true);
         when(settings.groupReplyCooldownSeconds()).thenReturn(0);
-        when(settings.groupHumanSkipPercent()).thenReturn(0);
         when(settings.groupHourlyQuotaMin()).thenReturn(0);
         when(settings.groupHourlyQuotaMax()).thenReturn(10);
         when(settings.groupBotChatCooldownSeconds()).thenReturn(0);
@@ -74,13 +73,17 @@ class GroupChatGovernorTest {
     }
 
     @Test
-    void ordinaryHumanMessagesCanBeRandomlySkippedButDirectAlwaysReplies() {
+    void humanCooldownRemainingIsReportedForDeferredReply() {
         AgentSettingsService settings = fixedQuota(settings(), 10);
-        when(settings.groupHumanSkipPercent()).thenReturn(100);
+        when(settings.groupReplyCooldownSeconds()).thenReturn(6);
         GroupChatGovernor governor = new GroupChatGovernor(settings);
+        assertEquals(0L, governor.humanCooldownRemainingMillis(CONV), "还没回过 → 不用等");
         governor.recordHumanMessage(CONV);
-        assertFalse(governor.tryAcquireHumanReply(CONV, false).allowed(), "100% 不想回 → 普通消息这轮不接");
-        assertTrue(governor.tryAcquireHumanReply(CONV, true).allowed(), "叫名字/@ 必回，不受随机影响");
+        assertTrue(governor.tryAcquireHumanReply(CONV, false).allowed());
+        long remaining = governor.humanCooldownRemainingMillis(CONV);
+        assertTrue(remaining > 0 && remaining <= 6000, "刚回完 → 还剩 0~6 秒：" + remaining);
+        assertFalse(governor.tryAcquireHumanReply(CONV, false).allowed(), "冷却内普通消息先挂起");
+        assertTrue(governor.tryAcquireHumanReply(CONV, true).allowed(), "@/叫名字立即放行");
     }
 
     @Test

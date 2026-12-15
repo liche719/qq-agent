@@ -19,12 +19,25 @@ const pendingDelays = new Map();
 /** 最近一条私聊用户消息：openid → { text, at }；用于私聊后的群内"告状" */
 const lastPrivateTexts = new Map();
 
+// %O = 对用户的称呼（默认「哥哥」），%s = 私聊原话摘录
 const CHIME_TEMPLATES = [
-    '小汐～机主刚私聊我：「%s」…… 你说他是不是在逗我。',
-    '小汐，机主刚私聊我「%s」，你猜他什么意思？',
-    '跟小汐说一声：机主刚私聊我「%s」，我先记下了。',
-    '小汐，机主刚才私聊我「%s」——你怎么看？',
+    '小汐～%O刚私聊我：「%s」…… 你说他是不是在逗我。',
+    '小汐，%O刚私聊我「%s」，你猜他什么意思？',
+    '跟小汐说一声：%O刚私聊我「%s」，我先记下了。',
+    '小汐，%O刚才私聊我「%s」——你怎么看？',
 ];
+
+/** 同一条消息 id 的确定性哈希（与 qq-agent 的 Java 版算法一致：h = h*31 + code，31 位掩码，%100） */
+function replyRoll(messageId) {
+    let h = 0;
+    for (const ch of String(messageId ?? '')) {
+        h = (Math.imul(h, 31) + ch.codePointAt(0)) & 0x7fffffff;
+    }
+    return h % 100;
+}
+
+/** 「姐姐」作为称呼直接叫知夏；排除「我姐姐/你姐姐/他姐姐/她姐姐」这类说别人姐姐的用法 */
+const SISTER_SELF_RE = /(?<![我你他她])姐姐/;
 
 function num(value, fallback) {
     const n = Number(value);
@@ -39,7 +52,8 @@ function pacingOptions(config) {
         replyCooldownSeconds: Math.max(0, Math.min(120, num(p.replyCooldownSeconds, 6))),
         replyDelayMinSeconds: Math.max(0, Math.min(30, num(p.replyDelayMinSeconds, 3))),
         replyDelayMaxSeconds: Math.max(0, Math.min(60, num(p.replyDelayMaxSeconds, 10))),
-        humanSkipPercent: Math.max(0, Math.min(50, num(p.humanSkipPercent, 10))),
+        // 普通消息的"不想回"：不是随机掷骰，而是按消息 id 哈希确定性跳过（与 qq-agent 对齐：小汐保底总回，知夏按哈希 65% 加入）
+        joinPercent: Math.max(0, Math.min(100, num(p.joinPercent, 65))),
         hourlyQuotaMin: Math.max(0, Math.min(20, num(p.hourlyQuotaMin, 0))),
         hourlyQuotaMax: Math.max(0, Math.min(20, num(p.hourlyQuotaMax, 10))),
         botCooldownSeconds: Math.max(0, Math.min(600, num(p.botCooldownSeconds, 45))),
@@ -47,6 +61,7 @@ function pacingOptions(config) {
         botChancePercent: Math.max(0, Math.min(100, num(p.botChancePercent, 50))),
         privateChimePercent: Math.max(0, Math.min(100, num(p.privateChimePercent, 30))),
         callSisterChancePercent: Math.max(0, Math.min(100, num(p.callSisterChancePercent, 40))),
+        ownerTitle: typeof p.ownerTitle === 'string' && p.ownerTitle.trim() !== '' ? p.ownerTitle.trim() : '哥哥',
         groupOpenid: typeof p.groupOpenid === 'string' ? p.groupOpenid : '',
     };
 }
@@ -96,6 +111,9 @@ function isDirect(msg, content, appId, names) {
         if (content.includes(`<@!${appId}>`) || content.includes(`<@${appId}>`)) {
             return true;
         }
+    }
+    if (SISTER_SELF_RE.test(content)) {
+        return true;
     }
     for (const name of names) {
         if (name && content.includes(name)) {
@@ -166,7 +184,7 @@ export function planPrivateChime(config, openid) {
     const record = lastPrivateTexts.get(openid);
     const excerpt = gossipExcerpt(record?.text ?? '');
     const template = CHIME_TEMPLATES[Math.floor(Math.random() * CHIME_TEMPLATES.length)];
-    return { groupOpenid, text: template.replace('%s', excerpt) };
+    return { groupOpenid, text: template.replace('%O', options.ownerTitle).replace('%s', excerpt) };
 }
 
 function gossipExcerpt(text) {
@@ -184,7 +202,7 @@ function gossipExcerpt(text) {
 export function groupPacing(config) {
     const options = pacingOptions(config);
     const appId = config?.appId ?? '';
-    const selfNames = ['知夏', '姐姐', '小夏'];
+    const selfNames = ['知夏', '小夏'];
     const sisterNames = ['小汐', '知汐', '妹妹', '笨鱼'];
 
     return async (ctx, next) => {
@@ -226,15 +244,16 @@ export function groupPacing(config) {
                 state.lastHumanAt = now;
                 const direct = isDirect(msg, content, appId, selfNames);
                 if (!direct) {
-                    const cooldown = options.replyCooldownSeconds;
-                    // 回机主的间隔只看"上次回机主"——回妹妹的话不拖慢回机主
-                    if (cooldown > 0 && state.lastHumanReplyAt > 0 && now - state.lastHumanReplyAt < cooldown * 1000) {
-                        ctx.stop?.('group-pacing:cooldown');
+                    // 普通消息：按消息 id 哈希确定性决定这轮要不要加入（65% 加入、35% "高冷/在忙"不接）；
+                    // 同一条消息小汐那边用同一哈希算法，保证"至少有一个人回"（小汐永远保底）。
+                    if (replyRoll(msg.messageId) >= options.joinPercent) {
+                        ctx.stop?.('group-pacing:roll-skip');
                         return;
                     }
-                    const skip = options.humanSkipPercent;
-                    if (skip > 0 && Math.random() * 100 < skip) {
-                        ctx.stop?.('group-pacing:mood');
+                    // 回哥哥的间隔只看"上次回哥哥"——回妹妹的话不拖慢回哥哥
+                    const cooldown = options.replyCooldownSeconds;
+                    if (cooldown > 0 && state.lastHumanReplyAt > 0 && now - state.lastHumanReplyAt < cooldown * 1000) {
+                        ctx.stop?.('group-pacing:cooldown');
                         return;
                     }
                 }

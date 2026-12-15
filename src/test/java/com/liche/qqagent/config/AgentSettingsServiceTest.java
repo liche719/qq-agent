@@ -37,6 +37,7 @@ class AgentSettingsServiceTest {
         when(repository.findAll()).thenReturn(List.of());
         AgentSettingsService settings = service(repository);
 
+        assertEquals("哥哥", settings.ownerTitle());
         assertEquals("", settings.persona());
         assertTrue(settings.groupRequireMention());
         assertTrue(settings.groupAsOwner());
@@ -46,7 +47,6 @@ class AgentSettingsServiceTest {
         assertEquals("", settings.groupPrompt());
         assertFalse(settings.groupReplyBots());
         assertEquals(6, settings.groupReplyCooldownSeconds());
-        assertEquals(10, settings.groupHumanSkipPercent());
         assertEquals(0, settings.groupHourlyQuotaMin());
         assertEquals(10, settings.groupHourlyQuotaMax());
         assertEquals(3, settings.groupReplyDelayMinSeconds());
@@ -156,7 +156,8 @@ class AgentSettingsServiceTest {
         assertThrows(IllegalArgumentException.class, () -> settings.update(Map.of("messageHandlingMode", "x")));
         assertThrows(IllegalArgumentException.class, () -> settings.update(Map.of("groupPrompt", "字".repeat(2001))));
         assertThrows(IllegalArgumentException.class, () -> settings.update(Map.of("persona", "字".repeat(4001))));
-        assertThrows(IllegalArgumentException.class, () -> settings.update(Map.of("groupHumanSkipPercent", "abc")));
+        assertThrows(IllegalArgumentException.class, () -> settings.update(Map.of("groupReplyCooldownSeconds", "abc")));
+        assertThrows(IllegalArgumentException.class, () -> settings.update(Map.of("ownerTitle", "字".repeat(13))));
         verify(repository, never()).save(any(AgentSetting.class));
     }
 
@@ -180,7 +181,7 @@ class AgentSettingsServiceTest {
                 "groupBotChatCooldownSeconds", -1, "groupBotChatHumanWindowMinutes", 99999,
                 "groupReplyCooldownSeconds", 999, "groupHourlyQuotaMax", 99,
                 "groupReplyDelayMaxSeconds", 999, "groupSisterCallChancePercent", 300,
-                "groupPrivateChimePercent", 300, "groupHumanSkipPercent", 99));
+                "groupPrivateChimePercent", 300));
         assertEquals(100, settings.groupBotChatChancePercent());
         assertEquals(0, settings.groupBotChatCooldownSeconds());
         assertEquals(1440, settings.groupBotChatHumanWindowMinutes());
@@ -189,7 +190,6 @@ class AgentSettingsServiceTest {
         assertEquals(60, settings.groupReplyDelayMaxSeconds());
         assertEquals(100, settings.groupSisterCallChancePercent());
         assertEquals(100, settings.groupPrivateChimePercent());
-        assertEquals(50, settings.groupHumanSkipPercent());
     }
 
     @Test
@@ -262,5 +262,18 @@ class AgentSettingsServiceTest {
         assertEquals(8, settings.groupHourlyQuotaMax(), "上限小于下限时按上限=下限处理");
         assertEquals(12, settings.groupReplyDelayMinSeconds());
         assertEquals(12, settings.groupReplyDelayMaxSeconds(), "上限小于下限时按上限=下限处理");
+    }
+
+    @Test
+    void ownerTitleCanBeChangedAndBlankFallsBackToDefault() {
+        AgentSettingRepository repository = mock(AgentSettingRepository.class);
+        when(repository.findAll()).thenReturn(List.of());
+        when(repository.save(any(AgentSetting.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        AgentSettingsService settings = service(repository);
+        assertEquals("哥哥", settings.ownerTitle());
+        settings.update(Map.of("ownerTitle", "  主人  "));
+        assertEquals("主人", settings.ownerTitle());
+        settings.update(Map.of("ownerTitle", ""));
+        assertEquals("哥哥", settings.ownerTitle(), "清空后回落默认「哥哥」");
     }
 }

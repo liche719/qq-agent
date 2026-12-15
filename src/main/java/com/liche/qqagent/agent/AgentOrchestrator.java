@@ -930,11 +930,13 @@ public class AgentOrchestrator {
                         ? extraPrompt : persona + NEWLINE + NEWLINE + extraPrompt;
             }
             String currentText = batch.historyContent();
+            String owner = agentSettingsService.ownerTitle();
             boolean userCallsSister = currentText != null
-                    && (currentText.contains("姐姐") || currentText.contains("知夏"));
+                    && (currentText.contains("知夏") || currentText.contains("小夏")
+                    || java.util.regex.Pattern.compile("(?<![我你他她])姐姐").matcher(currentText).find());
             String hint = null;
             if (userCallsSister) {
-                hint = "【本轮提醒】机主提到了姐姐（或像是在叫姐姐）：姐姐也能收到这条消息；"
+                hint = "【本轮提醒】" + owner + "提到了姐姐（或像是在叫姐姐）：姐姐也能收到这条消息；"
                         + "你可以黏一句「姐姐」或附和/撒娇，但别替她全答了（直接写「姐姐」，不要写 @ 或任何 @ 标记）。";
             } else if (groupChatGovernor != null) {
                 int chance = agentSettingsService.groupSisterCallChancePercent();
@@ -950,10 +952,10 @@ public class AgentOrchestrator {
                 // 自主额度提示放本轮输入里（不塞系统提示词，避免每轮前缀缓存失效）
                 GroupChatGovernor.QuotaStatus quota = groupChatGovernor.quotaStatus(conv);
                 int cooldown = agentSettingsService.groupReplyCooldownSeconds();
-                agentText = agentText + "\n\n【群聊自主额度（系统提示，不是机主说的）】" + quota.describe()
-                        + "。这份额度只用于你主动说话（回姐姐的话、私聊后去群里冒泡等）；回机主不占它（@ 或叫名字必回）。"
+                agentText = agentText + "\n\n【群聊自主额度（系统提示，不是" + owner + "说的）】" + quota.describe()
+                        + "。这份额度只用于你主动说话（回姐姐的话、私聊后去群里冒泡等）；回" + owner + "不占它（@ 或叫名字必回）。"
                         + "额度用完就安静到下一个整点；两次发言至少间隔 " + cooldown
-                        + " 秒。机主问起额度可以如实说，平时不用主动报数。";
+                        + " 秒。" + owner + "问起额度可以如实说，平时不用主动报数。";
             }
         }
         return agentLoop.chat(userId, batch.botId(), batch.channel(),

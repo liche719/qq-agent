@@ -22,6 +22,14 @@ defineProps({
  * ------------------------------------------------------------------ */
 
 const FIELD_CATALOG = {
+  ownerTitle: {
+    label: '对用户的称呼',
+    type: 'text',
+    maxLength: 12,
+    default: '哥哥',
+    description: '两姐妹怎么称呼你：人设/群聊提示词、私聊告状、随机提示里都用它；默认「哥哥」，以后可随时改。',
+    placeholder: '例如：哥哥 / 主人 / yolo'
+  },
   persona: {
     label: '人设 / 私聊提示词',
     type: 'textarea',
@@ -44,16 +52,7 @@ const FIELD_CATALOG = {
     label: '群聊仅回复 @ 机器人的消息',
     type: 'boolean',
     default: false,
-    description: '默认关：你在群里说话它们就会按节奏接（「小汐」「知夏」都会收到）。开启后只回 @/点名它的消息，不建议常开。'
-  },
-  groupHumanSkipPercent: {
-    label: '普通消息偶尔不回的概率',
-    type: 'number',
-    min: 0,
-    max: 50,
-    unit: '%',
-    default: 10,
-    description: '没 @ 她、也没叫名字的普通消息，有这么多概率这轮就不接（像在忙/不想回）；@ 或叫名字必回；默认 10%。'
+    description: '默认关：你在群里说话她们就会按节奏接（「小汐」「知夏」都会收到）。开启后只回 @/点名它的消息，不建议常开。'
   },
   groupReplyCooldownSeconds: {
     label: '两次回复最小间隔',
@@ -62,7 +61,7 @@ const FIELD_CATALOG = {
     max: 120,
     unit: '秒',
     default: 6,
-    description: '小汐两次接话至少隔几秒（被 @ 或叫名字可突破）；默认 6 秒，避免你一句我一句秒回刷屏。'
+    description: '小汐两次接话至少隔几秒（被 @ 或叫名字可突破）；默认 6 秒。间隔内来的普通消息不会丢，会挂起并在间隔到了之后用最新这条补回一轮。'
   },
   groupHourlyQuotaMin: {
     label: '自主发言额度·最少（每小时）',
@@ -158,7 +157,7 @@ const FIELD_CATALOG = {
     max: 100,
     unit: '%',
     default: 30,
-    description: '机主私聊小汐后，小汐随机到群里跟姐姐说一嘴刚聊了什么（会把私聊原话截一段；消耗当小时自主额度）；默认 30%，0 = 关闭。'
+    description: '你私聊小汐后，小汐随机到群里跟姐姐说一嘴刚聊了什么（把私聊原话截一段，称呼用「对用户的称呼」；消耗当小时自主额度）；默认 30%，0 = 关闭。'
   },
   groupBotChatHumanWindowMinutes: {
     label: '机主最近多少分钟在群里说过话才允许互聊',
@@ -261,19 +260,19 @@ const GROUPS = [
     title: '人设与提示词',
     icon: ICON_PATHS.persona,
     hint: '决定笨鱼是谁、怎么说话。人设是私聊里的样子；群聊会在人设后面再叠加群聊补充提示词。',
-    blocks: [{ type: 'fields', layout: 'stack', keys: ['persona', 'groupPrompt'] }]
+    blocks: [{ type: 'fields', layout: 'stack', keys: ['ownerTitle', 'persona', 'groupPrompt'] }]
   },
   {
     key: 'group',
     title: '群聊行为',
     icon: ICON_PATHS.chat,
-    hint: '群聊里什么时候回、回得多快、带多少上下文、新消息怎么处理。默认不用 @：她们都能收到你说话，按间隔/随机延迟/在线状态动态回你。',
+    hint: '群聊里什么时候回、回得多快、带多少上下文、新消息怎么处理。不用 @：两人都能收到你说话。小汐是保底——普通消息一律会回；知夏按消息哈希约 65% 加入（35% "高冷/在忙"，由她的插件 groupPacing.joinPercent 控制）。',
     blocks: [
-      { type: 'subhead', title: '回你的节奏', hint: '@ 或叫名字（「小汐」「知夏」）必回；普通消息按间隔，偶尔"在忙/不想回"' },
+      { type: 'subhead', title: '回你的节奏', hint: '@ 或叫名字（「小汐」「知夏」/「姐姐」）必回；普通消息小汐保底总回；间隔内连发不丢消息，挂起后补回' },
       {
         type: 'fields',
         layout: 'cols-2',
-        keys: ['groupReplyCooldownSeconds', 'groupHumanSkipPercent', 'groupReplyDelayMinSeconds', 'groupReplyDelayMaxSeconds']
+        keys: ['groupReplyCooldownSeconds', 'groupReplyDelayMinSeconds', 'groupReplyDelayMaxSeconds']
       },
       { type: 'subhead', title: '群聊行为与上下文', hint: '' },
       {
