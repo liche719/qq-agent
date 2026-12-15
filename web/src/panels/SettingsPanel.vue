@@ -227,7 +227,7 @@ const FIELD_CATALOG = {
     maxLength: 2000,
     countMode: 'entries',
     mono: true,
-    description: '留空 = 不限制，任何群都能用；填了之后只有名单里的群会收到笨鱼的回复。多个 group_openid 用逗号或换行分隔。',
+    description: '留空 = 不限制，任何群都能用；填了之后只有名单里的群会收到小汐的回复。多个 group_openid 用逗号或换行分隔。',
     placeholder: '每行一个 group_openid，或用逗号分隔；留空 = 不限制'
   }
 }
@@ -274,7 +274,7 @@ const GROUPS = [
     key: 'persona',
     title: '人设与提示词',
     icon: ICON_PATHS.persona,
-    hint: '决定笨鱼是谁、怎么说话。人设是私聊里的样子；群聊会在人设后面再叠加群聊补充提示词。',
+    hint: '决定小汐是谁、怎么说话。人设是私聊里的样子；群聊会在人设后面再叠加群聊补充提示词。',
     blocks: [{ type: 'fields', layout: 'stack', keys: ['ownerTitle', 'persona', 'groupPrompt'] }]
   },
   {
@@ -342,7 +342,7 @@ const GROUPS = [
     key: 'whitelist',
     title: '访问白名单',
     icon: ICON_PATHS.shield,
-    hint: '留空 = 不限制；填了之后只有名单里的会话能触发笨鱼。白名单在消息进入 Agent 前拦截。',
+    hint: '留空 = 不限制；填了之后只有名单里的会话能触发小汐。白名单在消息进入 Agent 前拦截。',
     blocks: [{ type: 'fields', layout: 'cols-2', keys: ['allowedC2cOpenids', 'allowedGroupOpenids'] }]
   }
 ]
