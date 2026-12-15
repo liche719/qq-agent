@@ -13,6 +13,17 @@
 
 ## 2026-12-15
 
+### 记忆周报 + 整理建议（A+B 合一）
+- 新增 `MemoryWeeklyService` / `MemoryWeeklyJob`（每周日 20:00，`memory.weekly-report-cron`）+
+  表 `memory_weekly_report`（`deploy/postgres/V33__memory_weekly_report.sql`，已先在线上建表）
+- 周报内容：事实层/三层体检数字 + 本周变更统计 + LLM 整理建议（语义重复经历合并、TASK 晋升 PROFILE）；
+  **建议只列不自动改**
+- 入口：聊天 `/memory weekly`（看详情）、`/memory weekly apply`（确认应用）；
+  管理接口 `POST /api/admin/memory/weekly/generate?useLlm=&publish=`、`GET /weekly/latest`、`POST /weekly/apply`
+- 配置：`memory.weekly-report-enabled=true` / `weekly-report-llm=true` / `weekly-report-cron`
+- 测试：`MemoryWeeklyServiceTest` 6 条；全量 479 用例通过（2 skipped）。
+- **提交** `a0a92dd`
+
 ### 自主模块 `self/` 审计（第一轮）+ 补测
 - 修 `SelfWorkspaceService.delete("")` / `delete("/")` 会删掉工作区根目录（空工作区时整目录被删）→ 根目录不可删；
   修 `StancePromoter.stats()` 排序在 `at` 为空时 NPE（改成 nullsLast）。
