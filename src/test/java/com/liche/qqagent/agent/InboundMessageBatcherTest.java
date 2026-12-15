@@ -21,7 +21,9 @@ class InboundMessageBatcherTest {
     void combinesConsecutiveMediaAndUsesTheFinalInstructionAsReplyAnchor() throws Exception {
         ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
         try {
-            InboundMessageBatcher batcher = new InboundMessageBatcher(scheduler, 40, 60);
+            // 窗口放大一点（2026-12-15）：40ms 窗口 + sleep 10ms 在负载高的机器上会先到点发出，
+            // 导致两条消息被拆成两批（偶发红）。这里把窗口放到 300ms，仍远小于 await 的 2s。
+            InboundMessageBatcher batcher = new InboundMessageBatcher(scheduler, 300, 400);
             AtomicReference<InboundMessageBatch> received = new AtomicReference<>();
             CountDownLatch completed = new CountDownLatch(1);
             batcher.submit(InboundMessage.textWithAttachments("file-1", "user-a", "", "qq", "qq", List.of(),
@@ -29,7 +31,7 @@ class InboundMessageBatcherTest {
                 received.set(batch);
                 completed.countDown();
             });
-            Thread.sleep(10);
+            Thread.sleep(30);
             batcher.submit(InboundMessage.text("instruction-2", "user-a", "帮我一起看看这两份资料", "qq", "qq"), batch -> {
                 received.set(batch);
                 completed.countDown();

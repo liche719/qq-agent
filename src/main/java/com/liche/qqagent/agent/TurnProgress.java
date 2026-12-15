@@ -41,7 +41,7 @@ public final class TurnProgress {
     private TurnProgress() {
     }
 
-    private static final class State {
+    static final class State {
         final Consumer<String> sender;
         /** 工具进度走这条通道（QQ 上是一条可更新的流式消息，最后撤回） */
         final Consumer<String> progressSender;
@@ -56,6 +56,37 @@ public final class TurnProgress {
             this.progressSender = progressSender;
             this.max = max;
             this.sent = new AtomicInteger(alreadySent);
+        }
+    }
+
+    /**
+     * 抓下当前线程上的本轮进度状态（没有则返回 null）。
+     *
+     * <p><b>为什么需要它（2026-12-15 修）</b>：工具现在跑在工具线程池里（{@code AgentLoop.executeOne}
+     * 提交到 {@code toolTimeoutPool}，只读工具还会在 {@code tool-parallel} 池里并行），而
+     * {@code CURRENT} 是 ThreadLocal——{@code sayToUser} 在工具线程里读到的永远是 null，
+     * 于是每次都返回"现在不是对话中，没有可以播报的对象"。生产日志里 11:07:17 那次就是这么失败的。
+     * 捕获后在每个线程边界用 {@link #withState} 恢复同一份 State（计数器共享，仍按同一轮算额度）。
+     */
+    static State snapshot() {
+        return CURRENT.get();
+    }
+
+    /** 在任意线程里带着同一份本轮进度状态执行；结束时恢复该线程原来的状态（池线程会被复用） */
+    static <T> T withState(State state, java.util.function.Supplier<T> action) {
+        if (state == null) {
+            return action.get();
+        }
+        State previous = CURRENT.get();
+        CURRENT.set(state);
+        try {
+            return action.get();
+        } finally {
+            if (previous == null) {
+                CURRENT.remove();
+            } else {
+                CURRENT.set(previous);
+            }
         }
     }
 
@@ -173,8 +204,10 @@ public final class TurnProgress {
     public static String emit(String text) {
         State state = CURRENT.get();
         if (state == null) {
-            // 自主模块跑的那轮没有"用户正在等"这回事，静默拒绝即可
-            return "现在不是对话中，没有可以播报的对象。";
+            // 自主模块跑的那轮没有"用户正在等"这回事，静默拒绝即可。
+            // 文案要明确"不代表对话结束"（2026-12-15）：原来只说"现在不是对话中"，模型收到后
+            // 容易把它当成会话结束、直接收尾回一句（生产 11:07 的"该继续画却不画了"就发生在这之后）。
+            return "现在不是对话中，没有可以播报的对象——但这不代表对话结束，该继续做的事照常做完，最后正常回复即可。";
         }
         String message = text == null ? "" : text.trim();
         if (message.isEmpty()) {

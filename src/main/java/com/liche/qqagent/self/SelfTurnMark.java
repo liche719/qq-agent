@@ -31,4 +31,32 @@ public final class SelfTurnMark {
     public static boolean active() {
         return Boolean.TRUE.equals(CURRENT.get());
     }
+
+    /**
+     * 抓下当前线程的标记（工具跨线程执行时带过去）。
+     * <p>2026-12-15 修：工具现在跑在工具线程池里，{@code CURRENT} 在工具线程上永远是 null——
+     * 于是自主轮里画的图/发的语音都被当成"用户要的"，自用额度没扣、限额还会算错。
+     */
+    public static Boolean snapshot() {
+        return CURRENT.get();
+    }
+
+    /** 在任意线程里沿用同一轮的标记；结束时恢复该线程原来的标记（池线程会被复用） */
+    public static <T> T withState(Boolean state, java.util.function.Supplier<T> action) {
+        Boolean previous = CURRENT.get();
+        if (state == null) {
+            CURRENT.remove();
+        } else {
+            CURRENT.set(state);
+        }
+        try {
+            return action.get();
+        } finally {
+            if (previous == null) {
+                CURRENT.remove();
+            } else {
+                CURRENT.set(previous);
+            }
+        }
+    }
 }

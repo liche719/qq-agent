@@ -133,6 +133,30 @@ class TurnProgressTest {
     }
 
     @Test
+    void stateCanBeCarriedIntoWorkerThreadsAndSharesQuota() throws Exception {
+        // 2026-12-15 修复：工具现在跑在线程池里，ThreadLocal 带不过去 → sayToUser 永远失败
+        List<String> sent = new ArrayList<>();
+        TurnProgress.install(sent::add, 2);
+        TurnProgress.State state = TurnProgress.snapshot();
+
+        java.util.concurrent.atomic.AtomicReference<String> result = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread worker = new Thread(() -> result.set(TurnProgress.withState(state, () -> TurnProgress.emit("工具线程里说的"))));
+        worker.start();
+        worker.join();
+
+        assertTrue(result.get().contains("已经发出去了"), "工具线程里也必须能播报：" + result.get());
+        assertEquals(List.of("工具线程里说的"), sent);
+        assertEquals(1, TurnProgress.sentCount(), "跨线程共享同一份额度计数");
+
+        // 工具线程结束后不能把状态带出到别的线程
+        java.util.concurrent.atomic.AtomicReference<String> outside = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread other = new Thread(() -> outside.set(TurnProgress.emit("没带状态就调")));
+        other.start();
+        other.join();
+        assertTrue(outside.get().contains("不是对话中"), "没有 withState 的线程仍然拿不到状态：" + outside.get());
+    }
+
+    @Test
     void progressSenderCallbackExceptionIsSwallowed() {
         TurnProgress.install(text -> { }, text -> {
             throw new IllegalStateException("boom");

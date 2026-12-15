@@ -859,9 +859,18 @@ public class AgentLoop {
         if (allowed.isEmpty()) {
             return;
         }
+        // 2026-12-15：工具现在跑在线程池里，这几个 ThreadLocal 状态带不过去，统一在边界处带进去：
+        // sayToUser 依赖 TurnProgress（不然永远"现在不是对话中"）；sendVoice 的排后语音依赖
+        // VoiceOutbox（不然工具线程 put、对话线程读不到，语音凭空消失）；每轮画图额度
+        // （DrawBudget）和自主轮标记（SelfTurnMark）同理，工具线程上看不到会算错额度。
+        TurnProgress.State turnProgress = TurnProgress.snapshot();
+        java.util.concurrent.atomic.AtomicReference<String> voiceOutbox = VoiceOutbox.snapshot();
+        int[] drawBudget = com.liche.qqagent.media.DrawBudget.snapshot();
+        Boolean selfTurn = com.liche.qqagent.self.SelfTurnMark.snapshot();
         toolRoundExecutor().run(allowed, new ToolRoundExecutor.Hooks(
                 this::parallelSafe,
-                request -> executeOne(request, userId, scope),
+                request -> runWithTurnState(turnProgress, voiceOutbox, drawBudget, selfTurn,
+                        () -> executeOne(request, userId, scope)),
                 request -> announce(request, announcedTools),
                 (request, outcome) -> recordOutcome(request, outcome, messages,
                         successfulTools, failedTools, toolResults)));
@@ -899,8 +908,15 @@ public class AgentLoop {
             // 2026-11-03：上下文**显式**传进执行层，这里（以及线程池里）不再手工搬任何东西。
             var toolContext = new com.liche.qqagent.tool.ToolContext(userId, boundBotId, boundChannel, boundReplyTo,
                     mediaToolContextService == null ? null : mediaToolContextService.snapshot());
+            // 2026-12-15：工具真正执行在 toolTimeoutPool 线程里，ThreadLocal 状态带不过去；
+            // 把本轮状态快照下来，在线程池里恢复（sayToUser / 语音暂存箱 / 画图额度 / 自主轮标记）
+            TurnProgress.State progressState = TurnProgress.snapshot();
+            java.util.concurrent.atomic.AtomicReference<String> voiceState = VoiceOutbox.snapshot();
+            int[] drawState = com.liche.qqagent.media.DrawBudget.snapshot();
+            Boolean selfState = com.liche.qqagent.self.SelfTurnMark.snapshot();
             java.util.concurrent.Future<ToolExecutionOutcome> future = toolTimeoutPool()
-                    .submit(() -> executeTool(request, userId, toolContext));
+                    .submit(() -> runWithTurnState(progressState, voiceState, drawState, selfState,
+                            () -> executeTool(request, userId, toolContext)));
             try {
                 return future.get(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS);
             } catch (java.util.concurrent.TimeoutException timeout) {
@@ -1262,6 +1278,21 @@ public class AgentLoop {
         } catch (RuntimeException ignored) {
             return ZoneId.systemDefault();
         }
+    }
+
+    /**
+     * 带着"本轮"的线程本地状态在任意线程里执行（2026-12-15）。
+     *
+     * <p>工具执行已经挪到线程池（超时隔离 + 并行），这些状态原先都假设"一轮一个线程"。
+     * 统一在这里套一层：四个状态用各自共享的实例（同一轮共享计数/暂存箱），执行完恢复该线程原值。
+     */
+    private static ToolExecutionOutcome runWithTurnState(TurnProgress.State progress,
+                                                         java.util.concurrent.atomic.AtomicReference<String> voice,
+                                                         int[] drawBudget, Boolean selfTurn,
+                                                         java.util.function.Supplier<ToolExecutionOutcome> action) {
+        return TurnProgress.withState(progress, () -> VoiceOutbox.withState(voice, () ->
+                com.liche.qqagent.media.DrawBudget.withState(drawBudget, () ->
+                        com.liche.qqagent.self.SelfTurnMark.withState(selfTurn, action))));
     }
 
     private ToolExecutionOutcome executeTool(ToolExecutionRequest request, String userId,

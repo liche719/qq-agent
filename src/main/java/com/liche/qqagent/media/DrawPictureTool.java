@@ -248,7 +248,7 @@ public class DrawPictureTool implements AgentToolProvider {
         return selfDailyLimit > 0 && selfUsedToday.get() >= selfDailyLimit;
     }
 
-    @Tool(value = "画一张图发给他（「画个…」「做个图」）。**一轮只画一张**；他说不像/没让画就停手，先问清楚哪里不对。")
+    @Tool(value = "画一张图发给他（「画个…」「做个图」）。**一轮只画一张**；他说不像/要改就照反馈重画（不确定哪里不对再问一句），只有他明确说不用画了才停手、别自己收工。")
     @ToolExecutionPolicy(ToolExecutionClass.SLOW_EXTERNAL)
     public ToolBusinessResult drawPicture(
             @dev.langchain4j.agent.tool.P("要画什么（用自然语言描述）；如果是在上一张基础上改，这里仍写主体的整体要求")
