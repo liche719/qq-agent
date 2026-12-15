@@ -13,6 +13,17 @@
 
 ## 2026-12-15
 
+### 群聊 @ 与互聊识别补强（配合姐姐 requireMention=true）
+- 笨鱼识别「另一个机器人 @ 自己」：姐姐的 message 是模型文本，通常写「笨鱼/@笨鱼」而不是 QQ 标记；
+  现在 bot 消息正文含「笨鱼」即算点名（仍受互聊闸门冷却/连回/每日/活跃窗口限制），并识别群 `mentions[].member_openid`
+- 从自己消息回显学习自己的群 member_openid；从姐姐消息学习她的 member_openid 并持久化（隐藏设置项
+  `sisterMemberOpenid`，重启后也能直接 @姐姐）
+- 笨鱼回复里的 `@姐姐` 改为 QQ 官方群 @ 标记 `<qqbot-at-user id="member_openid" />`（markdown 消息），
+  未学到 member_openid 前退回旧标记；含提及标记的消息强制走 markdown（msg_type=2）
+- 群聊 bot 消息增加一条 info 日志（是否被点名/闸门放行/原因/内容摘要），便于排查互聊
+- 姐姐 `groupPrompt` 补一句：想叫妹妹就写「笨鱼」或「@笨鱼」；`requireMention: true`
+- 测试：全量 602 通过（2 skipped）；提交 `2315730`
+
 ### 设置页重做 + 人设合并 + 群聊机器人互聊治理 + 两姐妹人格/提示词
 - **前端**：新增手写 `SettingsPanel.vue`（6 组卡片：人设与提示词 / 群聊行为 / 机器人互聊 / 回复体验 /
   访问白名单 / 记忆周报；开关、分段、数字、文本域；只提交改动字段；单字段与整组恢复默认；
