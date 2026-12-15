@@ -74,6 +74,8 @@ public class GroupChatGovernor {
     /** 本轮的"叫姐姐授权"：只有被授权的轮次，笨鱼写 @姐姐 才会真的转成提及 */
     private final Map<String, Long> inviteTokens = new ConcurrentHashMap<>();
 
+    /** Spring 用这个构造器注入；另一个包内构造器只给测试用（固定种子）——必须标 @Autowired，否则 Spring 看到两个构造器会报 No default constructor */
+    @org.springframework.beans.factory.annotation.Autowired
     public GroupChatGovernor(AgentSettingsService settings) {
         this(settings, ThreadLocalRandom.current());
     }
