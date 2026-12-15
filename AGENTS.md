@@ -2,7 +2,7 @@
 
 > 本文件是给 AI 编码代理（Codex / DeepSeek harness / Claude Code 等）的项目记忆。
 > 换 harness 时，把本文件内容作为项目规则或系统提示加载，即可继承全部上下文。
-> 最后更新：2026-10-22
+> 最后更新：2026-12-15
 > **本文件刻意保持在 64 KB 以下**——超过 harness 的读取上限就会被**静默截断尾部**，写在末尾的内容等于没写。
 > 所以：细节一律进 `docs/`（见 §6 文档索引），这里只留「每次都要用」的。
 
@@ -32,7 +32,7 @@
 - 包结构：agent / alert / backup / channel / command / config / controller / document / exception / log / media / memory / network / reminder / search / tool / user（`alert` 为 2026-09-12 新增的运维告警推送）
 - 已有测试在 `src/test/java`（历史遗留）。除非用户明确要求，不要新增或运行全套测试。
 - 代码分析报告：`docs/archive/code-analysis-2026-09-02/`（**2026-09-02 的旧分析，部分结论已过期**，已存档）。
-- **规模现状**：工具 **65 个 / 21 个类**（2026-10-28 生产日志 `21 个类 / 65 个工具`；10-28 修好一个**从未注册**的工具 `recallWatchedVideos`，见 `docs/pitfalls.md` 第 96 条）、系统提示词 **34 条**（编号 1–34，**15 已并入 9、20 空号**；31 画图止损、32 别像汇报、33 控制长度、34 记忆只查不写；2026-10-22 压缩重写 4800→3750 字，之后又加到约 3950 字）。取用数据与取舍记录在 `docs/tools-and-prompt-inventory.md` §8。
+- **规模现状**（2026-12-15 生产启动日志，会变，去面板看实时值）：工具 **68 个 / 23 个类**（渐进式披露默认本轮带 35 个，其余用 `discoverTools` 解锁）；系统提示词是 **5 组结构 / 约 2500 字符**（预算 2600，`AgentPromptBuilderTest` 守卫）。取用数据与取舍记录在 `docs/tools-and-prompt-inventory.md` §8。
 - 待办清单在 `docs/todo.md`；**动结构性改动前先给方案等确认**（§0）。
 
 ## 1.5 凭据索引（只写位置，不写明文；原本在第 8 节，挪到前面是因为文件超过 harness 的 64KB 读取上限、末尾会被截掉）
@@ -165,8 +165,8 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
 | `docs/pitfalls.md` | **踩坑第一步**：78 条完整坑 + 按主题索引 |
 | `docs/todo.md` | 待办、还没做的事 |
 | `docs/tools-and-prompt-inventory.md` | 工具集与提示词的真实调用数据、失败率、取舍记录 |
-| `docs/memory-vector-plan.md` | 记忆三层（`memory`/`memory_fact`/`conversation_memory`）的设计与实测 |
-| `docs/memory-extraction.md` | 记忆提取：触发、窗口、落库埋点、成本、信任分级与遗忘级联 |
+| `docs/memory-architecture.md` | **记忆系统唯一事实来源**：三层记忆（`memory`/`memory_fact`/`conversation_memory`）、提取、召回、变更清单 |
+| `docs/memory-audit.md` | 记忆体检（僵尸记忆 / 槽位冲突 / token 曲线）怎么读 |
 | `docs/agent-loop.md` | **Agent 循环**：计划/失败分级/反思/反思记忆/软预算/进度降级 |
 | `docs/eval.md` | **记忆评估跑分**：用例结构、本地怎么跑、安全边界、当前基线 |
 | `docs/archive/memory-hybrid-plan.md` | 早期混合检索方案（**已被 vector 方案取代，存档**） |
@@ -189,12 +189,12 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
 
 - **4 个容器**：`qq-agent` + `qq-agent-{postgres,redis,searxng}`，应用跑 `production`（`ddl-auto: validate`，冷启动约半分钟）。
 - **面板**：`https://liche.cloud/`（标准 443、浏览器绿锁）；IP 访问证书名不匹配，别用。
-- **规模**：工具 **65 个 / 21 个类**、系统提示词 **34 条**（31 画图止损、32 别像汇报、33 控制长度、34 记忆只查不写）。取用记录见 `docs/tools-and-prompt-inventory.md` §8。
+- **规模**（2026-12-15）：工具 **68 个 / 23 个类**（渐进式披露默认带 35 个）；系统提示词 **5 组 / 约 2500 字符**（预算 2600，单测守）。取用记录见 `docs/tools-and-prompt-inventory.md` §8。
 - **自主模块「它自己」**（`self/`，**只属于机主那一个 openid**）：
   - **它有自己的一块地方**：`self-workspace/`（宿主机）→ `/app/self-workspace`（容器），
     5 个 `selfWork*` 工具，单文件 ≤16 MB、总量 ≤1 GB，路径出不了根目录、**不执行命令**。
     它已经在里面写了 `notes/` 两份笔记（对自己的反思 + 面试陪练怎么带）。
-  - **它有自己的时间**：心跳 2 小时一次、**放在整点后 10 分**（不是整点——整点会因上次跑晚几十秒而永远差那一点，实测从 6 小时退化成 8 小时），**随时都能动**（2026-10-21 起基元律动不区分峰谷，谷时闸门已关）；
+  - **它有自己的时间**：心跳 2 小时一次、**放在整点后 10 分**（不是整点——整点会因上次跑晚几十秒而永远差那一点，实测从 6 小时退化成 8 小时），**随时都能动**（谷时闸门已关）；
     每轮只读 1 条 B 站视频，判据一句话「值不值得占用他一次注意力」，值得就写一句评论 + 跟他说一声。
   - **评论只关思考那一次**：`draftBilibiliComment` 用 `reasoning_effort=none`（实测 thinking token=0），
     判断/读视频/总结仍是 `dialog=low`。禁 AI 腔的规则写在指令里（10~25 字、只说一个具体点）。
@@ -210,19 +210,24 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
     合成 msg_id 被拒时自动改投主动消息。
   - **轮内注入**：他干活时插话不另起一轮，`TurnSteering` 在每次调模型前塞进上下文（每轮≤2 次）；
     没赶上的轮末合并成下一轮。实测「停」1 秒后被注入并生效。
-  - **工具按需解锁**：默认只发核心 **35/65** 个，缺了用 `discoverTools` 搜（本轮生效）；
+  - **工具按需解锁**：默认只发核心 **35/68** 个，缺了用 `discoverTools` 搜（本轮生效）；
     每轮省约 2.8k token。开关 `AGENT_TOOLS_PROGRESSIVE=false`。
   - **搜索条数**：`count` 可选，默认 6、上限 15；原文摘录封顶 3000 字。
   - **文字不再等 2.5 秒**：合并窗口 300ms（带图仍 5 秒等齐）。
 - **长活儿可以先说一句**（`sayToUser`，2026-10-20 加）：要调好几个工具的活儿，它能在途中先发一条
-  （「行，我去翻翻」）再继续干，不用等最后一次性回。**上限每轮 3 次**——QQ 对同一条用户消息
+  （「行，我去翻翻」）再继续干，不用等最后一次性回。**默认每轮 2 次（硬上限 3）**——QQ 对同一条用户消息
   只允许被动回复 5 次（`msg_seq` 1~5，见 `QqChannel#buildMessageBody`），最终回复还要占一次。
   播报**不进对话记忆**（`conversation_memory` 只有最终答复），它是过程噪音。
-- **对话的思考档位按跳分**：第一跳 `dialog_first=high`（读懂意图、决定动不动手），之后 `dialog=low`（填参数、看结果、收尾）。实测同题 high/low 的思考量只差 100~200 token（约 0.0008 元），而少一跳能省 0.007 元。
-- **改思考档位不生效？先查表**：`llm_scenario_setting` 里的面板覆盖值**优先于** yml 和 compose。
-  排查顺序：表 → 容器环境变量（`docker exec qq-agent env | grep REASONING`）→ yml。
-  档位共 **8 档**：`none/minimal/low/medium/high/xhigh/ultra/max`（`none` 才是真关思考；
-  `low/medium/high` 日常几乎没差别，要更聪明得用 `max`）。实测表见 `docs/llm-call-modes.md` 末节。
+  2026-12-15 修：工具现在跑在线程池里，`TurnProgress` 等本轮状态原先只在对话线程的 ThreadLocal 上，
+  工具线程读不到 → `sayToUser` 一直失败；现在 `TurnProgress/VoiceOutbox/DrawBudget/SelfTurnMark`
+  都在 `AgentLoop.executeToolRequests` / `executeOne` 的线程边界用 `snapshot/withState` 带过去。
+- **对话的思考档位当前生效值**（2026-12-15，看 `llm_scenario_setting` 表为准）：
+  `dialog_first=minimal`、`dialog=minimal`、`extract=low`、`reminder_parse/schedule_parse/reflect=low`、
+  `self_comment/summary=none`。**面板覆盖表优先于** yml 和 compose：改档不生效先查表 → 容器 env → yml。
+  档位共 8 档：`none/minimal/low/medium/high/xhigh/ultra/max`（`none` 是真关思考）；实测表见 `docs/llm-call-modes.md`。
+  主线路是 DeepSeek 官方 `https://api.deepseek.com/v1` / `deepseek-flash`（2026-12-14 起；不再使用律动基元）；
+  峰谷系数 `LLM_PRICE_PEAK_MULTIPLIER=2.0`（`LLM_PRICE_PEAK_WINDOWS_UTC=1-4,6-10`）。
+  `extract` 于 2026-12-15 从 high 降到 low（成本约降 2/3，记忆评测 low/high 同为 32/32）。
 - **它现在能看、能画**（2026-10-21）：
   - **看视频**：B 站视频**直接交给 `qwen3.8-flash` 看画面**（不再是抽帧截图），
     字幕降级成"附带信息"，拿不到也不影响。抽帧保留为兜底（`BILIBILI_FRAME_FALLBACK=true` 时，
@@ -238,11 +243,10 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
   跑完用 `ProactiveDelivery` **主动汇报**。实测：7 秒返回、150 秒后汇报到。
   落库 `background_task` 表——**重启后**：QUEUED 的重新排队，RUNNING 的标失败并告诉他
   "因为重启没做完"。队列上限 3、每轮禁递归、12 轮 / 0.8 元预算。
-- **花费按场景分类显示**（2026-10-21）：顶栏显示**今日花费**（不是余额——基元律动没有余额接口），悬停能看到各场景合计；
+- **花费按场景分类显示**（2026-10-21）：顶栏显示**今日花费**，悬停能看到各场景合计；
   **面板新增「花费」页签**（`/api/admin/usage?days=1|7|30`）：每个场景的调用数 / 输入输出 token / 缓存命中 / 金额，加按天汇总。
   视频、生图、语音都进审计：生图没 token 按张数 × 0.2 折，**语音没 token 按字符 × 0.8 元/万字符折**（`voice.tts.price-yuan-per-10k-chars`）。
-- **峰谷计价已关**（`LLM_PRICE_PEAK_MULTIPLIER=1.0`）：基元律动不区分峰谷。
-  自主模块的谷时限制也关了（`MEMORY_SELF_OFFPEAK_ONLY=false`），随时能跑。代码都留着。
+- **自主模块谷时限制关着**（`MEMORY_SELF_OFFPEAK_ONLY=false`），随时能跑（代码留着）。
 - **循环与记忆（2026-10-25 一批，细节见 `docs/agent-loop.md`）**：
   - **计划**：`agent.plan.mode` 一个开关（`off`/`inline`/`auto`）。`auto` = 第一轮就要调 **≥2 个不同工具** 时
     真跑一次 `PlanService`（约 ¥0.01 + 3~5 秒）；一句话能办的事一次规划都不做。
@@ -253,13 +257,17 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
   - **信任分级**：`memory_fact.origin` = `STATED`（他说过）/ `INFERRED`（推断）/ `EXTERNAL`（资料）；
     注入时推断/资料会带「（我推断的）」「（资料里看来的）」。
   - **遗忘级联**：`memory_fact.source_message_ids` 存证据 id，`/memory forget` 会把引用这些消息的事实标 `SUPERSEDED`。
-  - **TASK 默认 180 天**（`memory.task-default-ttl-days`）；**存量 65 条不要批量补 TTL**——里面混着长期事实，
-    dry-run 实测会误杀 42 条，见 `docs/pitfalls.md` 第 82 条。
+  - **TASK 默认 180 天**（`memory.task-default-ttl-days`）；2026-12-15 已给存量缺 `valid_until` 的 62 条补上，
+    并人工审阅后选择性过期 31 条（见 `CHANGELOG.md`）。**别对 `memory_fact` 批量补 TTL**——曾经误杀 42 条（`docs/pitfalls.md` 第 82 条）。
 - **指令面板只有三条**（2026-10-25）：定时任务（提醒并进来）、设置助手人设、帮助；关怀/复盘模块整块删除。
 - **事实层的两条硬规矩**（2026-10-21 加）：① object 是「没有/不上/没课」这类**空信息**不入库
   （原来 38 条有 8 条是这种，问「周三什么课」命中的就是「没有Java课」）；
   ② 检索除了向量相似度，还会**按时间词重排**（查询里的「周X/明天/后天」与 subject 对上就排前面），
-  否则「周三」永远排在「周二」后面。细节见 `docs/memory-extraction.md` 最后一节。
+  否则「周三」永远排在「周二」后面。细节见 `docs/memory-architecture.md`。
+- **事实层 2026-12-15 治理**：召回补了 `validTo` 检查；新增 `MemoryFactMaintenanceService`
+  （`GET /api/admin/memory/facts/audit` / `POST /facts/repair?apply=`，每日 03:30 自动体检）；
+  生产已清理过期/重复 subject；召回为空会附“已过期的旧记录（只能说成待确认）”。三层（画像/经历/任务）
+  的体检清理见 `GET /api/admin/memory/layers/audit` / `POST /layers/repair` / `POST /layers/expire-tasks`。
 - **搜索**：DeepSeek 优先（**每账号每天 30 次**，Redis 计数、重启不重置），超了自动落 SearXNG 兜底。
   抓网页在 Jsoup 拿不到东西时才用 DS `fetch` 补一次，共用同一份配额；`github.com/.../blob/...` 自动转 raw 纯文本（免费）。
 - **⚠️ 真实用户数据，不许动**：`memory` / `memory_fact` / `conversation_memory` 里的都是真记忆；
