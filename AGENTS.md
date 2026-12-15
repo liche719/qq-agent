@@ -203,7 +203,8 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
   - **你安静时自己开话题（v6/v7）**：每 60s 检查；群里最后一条消息安静 ≥12min、你 30min 内活跃过（群/私聊任一 bot）、小汐自主额度有剩、距上次开话题 ≥30min、随机 30%/分钟 → 小汐用**代码模板**先喊姐姐（白天 10 句/深夜 6 句；消耗 1 条额度、写群历史、按主动消息发）；知夏靠名字命中（「姐姐」）由 LLM 回应（提示"小汐专门找你时尽量应一句"）。
   - **两边互通（v7）**：`ChatBridgeService` + `ChatBridgeTool`（工具 `readChatHistory` / `sendChatMessage`，类别「聊天记录」常驻）：小汐在私聊/群聊之间可读另一边记录、往另一边发消息（发群记群历史；发私聊写 `ContextStore` + `ConversationMemoryService`；只对机主会话开放）。另每轮自动注入另一边最近几句作背景：群聊→私聊最近 8 轮；私聊→群聊最近 12 条（`AgentOrchestrator#withCrossSideBackground`）。私聊=在线：刷新 `lastHumanAt`。
   - **私聊→群"告状"已删（v7 用户要求）**：`groupPrivateChimePercent`、`maybeGroupChimeFromPrivate`、插件 `planPrivateChime`/模板全部删干净；小汐/知夏提示词里的"冒泡/告状"同步去掉。
-  - **出站清洗**：统一去掉模型偶尔写出的 `<qqbot-at-user .../>` / `<@...>`（QQ 不渲染会漏成文本）；小汐 `localizeGroupMentions`、知夏 `group-pacing.sanitizeOutboundText`；`[不回]` 识别（`SilentReply` / `isSilentReply`）。
+  - **出站清洗**：统一去掉模型偶尔写出的 `<qqbot-at-user .../>` / `<@...>` 与半截 `[不回]` 标记（QQ 不渲染会漏成文本）；小汐 `localizeGroupMentions`、知夏 `group-pacing.sanitizeOutboundText`；整条 `[不回]` 静默（`SilentReply` / `isSilentReply`）。
+  - **群历史含自己**：`QqChannel.postMessage` 发出成功后把 `小汐` 的群消息也写进 `GroupHistoryStore`（`[机器人] 小汐`）；私聊看群记录/跨边背景才完整。
   - **知夏侧节奏 = 本地插件补丁** `deploy/dsh-qqbot-patch/`（`groupPacing` 中间件；配置在 `cordis.patch.yml` 的 `im-qqbot.config.groupPacing`）。**改插件 JS 后要重启 DSH**；插件升级后重跑 `apply.py`。知夏 `requireMention=false`、`historyLimit=20`。
   - **提示词位置**：小汐 = 设置项 `persona`（人设=私聊提示词）+ `groupPrompt`（群聊补充）；知夏 = `cordis.patch.yml` 的 `groupPrompt` / `directPrompt`。人设：知夏成熟稳重、偶尔不稳重、宠妹妹；小汐天真软糯、黏姐姐、嘴硬觉得自己不傻、对熟人有点小腹黑。
 - **温度**：笨鱼 `LLM_TEMPERATURE=1.0`（群聊/私聊对话档；结构化场景仍 0）；知夏 DSH 适配层不传 temperature（走接口默认≈1.0），分场景温度做不到，用提示词补偿（群聊活泼、私聊加工作模式）。

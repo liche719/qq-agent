@@ -139,6 +139,8 @@ export function sanitizeOutboundText(text) {
     return text
         .replace(/<qqbot-at-user[^>]*>/g, '')
         .replace(/<@!?[^>]+>/g, '')
+        // 半截的"不回"标记也别漏给用户（整条只有标记的情况由 isSilentReply 拦掉）
+        .replace(/[\[【(（]\s*(不回|沉默|silent|skip|pass)\s*[\]】)）]/gi, '')
         .replace(/[ \t]{2,}/g, ' ')
         .replace(/ *\n */g, '\n')
         .trim();
@@ -289,7 +291,8 @@ export function groupPacing(config) {
             const aliasHit = zhixiaNamed(content);
             let hint;
             if (aliasHit) {
-                hint = `${NAMED_HINT}（这条是小汐发来的）`;
+                hint = '【提示】小汐的这条消息里出现了你的名字（或「姐姐」）：她叫你/找你聊时尽量应她一句（可以短、可以逗她），别让她干等；'
+                    + '只是提到你 → 像偷偷冒个泡那样轻轻探个头（短、低存在感、别抢话）；确实不想回才只输出 [不回]。';
             } else {
                 hint = '【提示】这是小汐发来的消息（不是哥哥）：想回就回；不想回/没话/没必要就只输出 [不回]（不要解释、不要调用工具）。';
             }

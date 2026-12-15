@@ -2039,8 +2039,13 @@ public class QqChannel implements ChatChannel {
             // 所有群消息都从这里发出：等完延迟/间隔后再记"上次发送时间"（下一次发送据此排 6s/45s 间隔）
             lastGroupSendAt.put(conversationId, System.currentTimeMillis());
         }
-        return messageSender().post(conversationId, localizeGroupMentions(conversationId, text),
-                markdown, replyToMsgId);
+        String cleaned = localizeGroupMentions(conversationId, text);
+        String response = messageSender().post(conversationId, cleaned, markdown, replyToMsgId);
+        if (QqMessages.isGroup(conversationId) && groupHistoryStore != null && !cleaned.isBlank()) {
+            // 自己的群消息也记进群历史（原来只记收到的；私聊看群记录 / 私聊背景里会缺自己说过的话）
+            groupHistoryStore.record(conversationId, "self-" + System.nanoTime(), "小汐", cleaned, true);
+        }
+        return response;
     }
 
     /** 自己开话题：每 60 秒检查一次（群聊安静 + 你活跃 + 额度/间隔/随机都过 → 小汐先喊姐姐；之后走正常名字命中/LLM） */
@@ -2082,9 +2087,6 @@ public class QqChannel implements ChatChannel {
             String text = proactiveTopicText();
             boolean sent = sendProactive(conv, text, false);
             if (sent) {
-                if (groupHistoryStore != null) {
-                    groupHistoryStore.record(conv, "proactive-" + System.nanoTime(), "小汐", text, true);
-                }
                 log.info("[qq] proactive topic started conv={} text={}", conv, text);
             } else {
                 log.info("[qq] proactive topic send failed conv={}", conv);
@@ -2195,9 +2197,6 @@ public class QqChannel implements ChatChannel {
         }
         String cleaned = localizeGroupMentions(conversationId, text.strip());
         boolean sent = sendProactive(conversationId, cleaned, looksLikeMarkdown(cleaned));
-        if (sent && QqMessages.isGroup(conversationId) && groupHistoryStore != null) {
-            groupHistoryStore.record(conversationId, "bridge-" + System.nanoTime(), "小汐", cleaned, true);
-        }
         log.info("[qq] bridge send sent={} target={} text={}", sent, conversationId, clipForLog(cleaned, 60));
         return sent;
     }
@@ -2219,7 +2218,8 @@ public class QqChannel implements ChatChannel {
                 .replace("@小汐", "小汐").replace("＠小汐", "小汐")
                 .replace("@知汐", "知汐").replace("＠知汐", "知汐")
                 .replace("@知夏", "知夏").replace("＠知夏", "知夏")
-                .replace("@笨鱼", "小汐").replace("＠笨鱼", "小汐");
+                .replace("@笨鱼", "小汐").replace("＠笨鱼", "小汐")
+                .replaceAll("(?i)[\\[【(（]\\s*(不回|沉默|silent|skip|pass)\\s*[\\]】)）]", "");
         cleaned = cleaned.replaceAll("[ \\t]{2,}", " ").replaceAll(" *\\n *", "\n").trim();
         return cleaned.isBlank() ? "…" : cleaned;
     }

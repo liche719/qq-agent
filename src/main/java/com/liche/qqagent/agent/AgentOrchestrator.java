@@ -164,7 +164,7 @@ public class AgentOrchestrator {
             return content;
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("【群里最近的对话（只作背景，别逐条回应；带 [机器人] 的是别的机器人）】").append(NEWLINE);
+        sb.append("【群里最近的对话（只作背景，别逐条回应；[机器人] 是小汐/知夏发的）】").append(NEWLINE);
         for (GroupHistoryStore.Line line : background) {
             String text = line.content() == null ? "" : line.content();
             if (text.length() > GROUP_HISTORY_LINE_MAX_CHARS) {
@@ -1014,9 +1014,9 @@ public class AgentOrchestrator {
             StringBuilder hint = new StringBuilder();
             if (fromBot) {
                 if (xiaoxiNamed) {
-                    hint.append("【提示】姐姐（知夏）的这条消息里出现了你的名字（或很像你名字的说法）：真在叫你 → 正常回应；")
-                            .append("只是提到你 → 像偷偷冒个泡那样轻轻探个头（一两句、低存在感、别抢话、别打断她）；")
-                            .append("不想回也可以只输出 [不回]。");
+                    hint.append("【提示】姐姐（知夏）的这条消息里出现了你的名字（或很像你名字的说法）：她叫你/找你聊时尽量应她一句")
+                            .append("（可以短、可以逗她），别让她干等；只是提到你 → 像偷偷冒个泡那样轻轻探个头（一两句、低存在感、别抢话、别打断她）；")
+                            .append("确实不想回才只输出 [不回]。");
                 } else {
                     hint.append("【提示】这是姐姐（知夏）发来的消息（不是" + owner + "）：想回就回；")
                             .append("不想回/没话/没必要就只输出 [不回]（不要解释、不要调用工具）。");

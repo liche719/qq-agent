@@ -153,6 +153,10 @@ def main():
         catch { /* 延迟失败不影响发送 */ }
         // LOCAL-PATCH: group-pacing —— 清掉模型偶尔写出的 <qqbot-at-user .../> / <@...> 原始标记
         text = sanitizeOutboundText(text);
+        if (!text) {
+            this.logger.debug(`im-qqbot: ${tag} skipped (empty after sanitize)`);
+            return;
+        }
         const chunks = chunkMarkdownText(text, this.config.textChunkLimit);
 """, 1)
         write(outbound_js, text)
