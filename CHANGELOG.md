@@ -13,6 +13,16 @@
 
 ## 2026-12-15
 
+### 笨鱼群聊 · 切到正式网关（QQ_SANDBOX=false）
+- 现象：群里 @笨鱼 没有任何事件到达（日志只有私聊与 INTERACTION）
+- 根因：QQ 开放平台群白名单提示「只有企业开发者才可以」；而姐姐的 dsh-qqbot 插件走新域名
+  `api.bot.qq.com`，其 `/gateway` 返回的是**正式网关** `wss://api.sgroup.qq.com/websocket`——
+  正式网关不需要平台群白名单就能收到群消息。笨鱼此前 `QQ_SANDBOX=true` 连的是
+  `wss://sandbox.api.sgroup.qq.com/websocket`，沙箱网关不推送群事件。
+- 处理：线上 `.env` 改 `QQ_SANDBOX=false`，用同镜像 `9f501df` 重建 `agent` 容器；
+  启动日志确认连上 `wss://api.sgroup.qq.com/websocket` 并 READY。
+- 验证：待群里实测。
+
 ### 笨鱼群聊 · 按 dsh-qqbot 参考实现补齐
 - 对照 `@tencent-connect/dsh-qqbot@0.5.6` + `qqbot-nodejs@1.1.0` 源码：
   - @ 判定改用 **appId**（正文 `<@!{appId}>` / `<@{appId}>`）+ `mentions[].is_you`（之前用 selfOpenid 不对）
