@@ -13,6 +13,17 @@
 
 ## 2026-12-15
 
+### 笨鱼群聊 · 按 dsh-qqbot 参考实现补齐
+- 对照 `@tencent-connect/dsh-qqbot@0.5.6` + `qqbot-nodejs@1.1.0` 源码：
+  - @ 判定改用 **appId**（正文 `<@!{appId}>` / `<@{appId}>`）+ `mentions[].is_you`（之前用 selfOpenid 不对）
+  - 群里只剥 @ 自己的标记，保留别人的 @ 作语境；发送者用 `author.username` 昵称
+  - 新增 `GroupHistoryStore`（环形缓冲，默认 10 条）：所有群消息都记（含另一个 bot 的），
+    被 @ 时作为背景垫进模型输入，命令识别仍用原文
+  - 新配置：`qq.group-require-mention`（默认 true；false=全量模式下人类消息都回）、`qq.group-history-limit`
+- 测试：`QqMessageMapperTest` 重写 4、`GroupHistoryStoreTest` 3、`AgentOrchestratorGroupTest` 3；
+  全量 492 通过（2 skipped）
+- **提交** `03bef29`
+
 ### 笨鱼群聊（QQ 群）
 - `QQ_GROUP_ENABLED=true`（compose 新增透传 `QQ_GROUP_ENABLED` / `QQ_GROUP_AS_OWNER`；线上 `.env` 已设）
 - 事件：支持 `GROUP_AT_MESSAGE_CREATE`（被 @）与全量模式 `GROUP_MESSAGE_CREATE`（仅当 @ 自己时才接，
