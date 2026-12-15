@@ -31,9 +31,17 @@ public class BiliCommentGuard {
 
     /** 评论里绝不能出现的东西（凭据、机器路径、内部标识） */
     private static final String[] FORBIDDEN = {
-            "sessdata", "bili_jct", "csrf", "openid", "token", "密码", "passwd",
+            "sessdata", "bili_jct", "csrf", "openid",
             "c:\\", "/opt/", "/home/", "/users/", "/root/", "/var/"
     };
+
+    /** token / password 按独立单词拦（避免把 "tokens" 这类正常技术词误判成凭据） */
+    private static final java.util.regex.Pattern TOKEN_WORD =
+            java.util.regex.Pattern.compile("(?i)\\b(token|password|passwd)\\b");
+
+    /** 中文「密码」拦，但「密码学」这种正常词放行 */
+    private static final java.util.regex.Pattern CHINESE_PASSWORD =
+            java.util.regex.Pattern.compile("密码(?!学)");
 
     private final BiliCommentLogRepository logs;
     private final boolean enabled;
@@ -94,6 +102,9 @@ public class BiliCommentGuard {
             if (lower.contains(bad)) {
                 return Optional.of("评论里出现了不该公开的东西（" + bad + "），换一段话。");
             }
+        }
+        if (TOKEN_WORD.matcher(lower).find() || CHINESE_PASSWORD.matcher(text).find()) {
+            return Optional.of("评论里出现了不该公开的东西（凭据类词），换一段话。");
         }
 
         long today = logs.countSucceededSince(LocalDate.now(ZONE).atStartOfDay());

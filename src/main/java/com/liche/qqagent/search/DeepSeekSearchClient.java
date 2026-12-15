@@ -81,8 +81,19 @@ public class DeepSeekSearchClient {
      *
      * @param publishedAfter 只要这个日期之后发布的网页（近一年检索用）；null 表示不限制
      */
+    /** 一次搜索的结果：成功（可能为空）+ 失败标记。调用方必须区分"搜了没结果"与"搜索失败" */
+    public record SearchOutcome(List<SearxngClient.SearchHit> hits, boolean failed, String error) {
+        static SearchOutcome ok(List<SearxngClient.SearchHit> hits) {
+            return new SearchOutcome(hits == null ? List.of() : hits, false, "");
+        }
+
+        static SearchOutcome failure(String error) {
+            return new SearchOutcome(List.of(), true, error == null ? "未知错误" : error);
+        }
+    }
+
     public List<SearxngClient.SearchHit> search(String query, LocalDate publishedAfter) {
-        return search(query, publishedAfter, count);
+        return searchWithOutcome(query, publishedAfter, count).hits();
     }
 
     /**
@@ -90,8 +101,20 @@ public class DeepSeekSearchClient {
      *                       查单个事实 3–5 条就够，做汇总/比价才值得要到 10 条以上。
      */
     public List<SearxngClient.SearchHit> search(String query, LocalDate publishedAfter, int requestedCount) {
+        return searchWithOutcome(query, publishedAfter, requestedCount).hits();
+    }
+
+    public SearchOutcome searchWithOutcome(String query, LocalDate publishedAfter) {
+        return searchWithOutcome(query, publishedAfter, count);
+    }
+
+    /**
+     * 搜一次并返回结果状态（2026-12-15 加）：异常时不再只有"空列表"——调用方拿 failed=true
+     * 才能诚实地告诉用户"搜索失败了"，而不是把故障说成"没找到"。
+     */
+    public SearchOutcome searchWithOutcome(String query, LocalDate publishedAfter, int requestedCount) {
         if (!enabled || query == null || query.isBlank()) {
-            return List.of();
+            return SearchOutcome.ok(List.of());
         }
         int effectiveCount = Math.max(1, Math.min(MAX_COUNT, requestedCount));
         String effectiveQuery = applyFilters(query.trim(), publishedAfter);
@@ -125,12 +148,11 @@ public class DeepSeekSearchClient {
                 log.info("DeepSeek 搜索：命中 {} 条 query={} ms={}（计费 0.005 元）",
                         hits.size(), effectiveQuery, millis);
             }
-            return hits;
+            return SearchOutcome.ok(hits);
         } catch (Exception e) {
             long millis = (System.nanoTime() - started) / 1_000_000L;
-            // 兜底失败只能是"更好用的没拿到"，绝不能影响 SearXNG 已有的结果
             log.warn("DeepSeek 搜索兜底失败（忽略）query={} ms={} error={}", effectiveQuery, millis, e.toString());
-            return List.of();
+            return SearchOutcome.failure(e.toString());
         }
     }
 

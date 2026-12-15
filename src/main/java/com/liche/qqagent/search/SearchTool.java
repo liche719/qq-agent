@@ -171,14 +171,22 @@ public class SearchTool implements com.liche.qqagent.tool.AgentToolProvider {
         String userId = statusService.currentUserId();
         List<SearxngClient.SearchHit> hits = List.of();
         boolean dsTried = false;
+        boolean dsFailed = false;
+        String dsError = null;
         String dsSkip = null;
 
         if (deepSeekSearchClient != null && deepSeekSearchClient.enabled()) {
             if (quota == null || quota.tryConsume(userId)) {
                 dsTried = true;
                 try {
-                    hits = dedupe(deepSeekSearchClient.search(query, publishedAfter(latest, timeRange), want));
+                    DeepSeekSearchClient.SearchOutcome outcome =
+                            deepSeekSearchClient.searchWithOutcome(query, publishedAfter(latest, timeRange), want);
+                    hits = dedupe(outcome.hits());
+                    dsFailed = outcome.failed();
+                    dsError = outcome.error();
                 } catch (Exception e) {
+                    dsFailed = true;
+                    dsError = e.getMessage();
                     log.warn("DS 搜索失败，转 SearXNG 兜底 query={}", query, e);
                 }
             } else {
@@ -208,6 +216,11 @@ public class SearchTool implements com.liche.qqagent.tool.AgentToolProvider {
                 throw new IllegalStateException(dsTried
                         ? "搜索服务暂时不可用（DS 和兜底都没成功），没能找到相关资料"
                         : "搜索服务暂时不可用，没能找到相关资料");
+            }
+            if (dsFailed) {
+                String reason = dsError == null || dsError.isBlank() ? "未知错误"
+                        : (dsError.length() > 80 ? dsError.substring(0, 79) + "…" : dsError);
+                return "没有搜到相关资料（DS 搜索失败了：" + reason + "；兜底搜索也没有结果），换个说法试试？";
             }
             if (dsSkip != null) {
                 return "没有搜到相关资料（" + dsSkip + "，已改用自建搜索但也没结果），换个说法试试？";

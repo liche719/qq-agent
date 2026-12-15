@@ -146,4 +146,14 @@ class BiliCommentGuardTest {
         assertEquals(0L, failed.getRpid());
         assertFalse(failed.succeeded());
     }
+
+    @Test
+    void allowsNormalTechWordsContainingTokenOrCryptography() {
+        BiliCommentGuard guard = guard(repo());
+        assertTrue(guard.reject(BVID, "这个模型 tokens 用得挺省").isEmpty(), "tokens 不是凭据");
+        assertTrue(guard.reject(BVID, "让我想起密码学里的哈希").isEmpty(), "密码学是正常词");
+        assertNotNull(guard.reject(BVID, "token=abc123").orElse(null), "token=... 仍要拦");
+        assertNotNull(guard.reject(BVID, "password: hunter2").orElse(null));
+        assertNotNull(guard.reject(BVID, "我的密码是123").orElse(null));
+    }
 }

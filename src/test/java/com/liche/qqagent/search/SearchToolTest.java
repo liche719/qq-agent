@@ -7,6 +7,9 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -46,5 +49,24 @@ class SearchToolTest {
                         "https://source" + index + ".example/article-" + index,
                         "Title " + index, "Summary " + index, "2026-09-01"))
                 .toList();
+    }
+
+    @Test
+    void deepSeekFailureIsNotReportedAsNoResults() {
+        SearxngClient searxng = mock(SearxngClient.class);
+        when(searxng.search(anyString(), anyInt(), any())).thenReturn(List.of());
+        DeepSeekSearchClient deepSeek = mock(DeepSeekSearchClient.class);
+        when(deepSeek.enabled()).thenReturn(true);
+        when(deepSeek.searchWithOutcome(anyString(), any(), anyInt()))
+                .thenReturn(new DeepSeekSearchClient.SearchOutcome(List.of(), true, "HTTP 503"));
+        ToolStatusService status = mock(ToolStatusService.class);
+        when(status.currentUserId()).thenReturn("u1");
+        SearchTool tool = new SearchTool(searxng, deepSeek, mock(WebPageTool.class), status,
+                10, 10, 0, 1200, "Asia/Shanghai");
+
+        String result = tool.searchWeb("query", null);
+
+        assertTrue(result.contains("DS 搜索失败了"), result);
+        assertTrue(result.contains("HTTP 503"), result);
     }
 }

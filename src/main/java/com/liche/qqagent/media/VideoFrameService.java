@@ -213,6 +213,11 @@ public class VideoFrameService {
      *
      * @return 每张联系表的 data URL（可能 1~3 张，为空表示拼不出来）
      */
+    /** 每张联系表最多几格（2026-12-15 公开：BilibiliTool 描述帧区间时按这个真实分组算，别自己 ceil 反推） */
+    public static int tilesPerSheet() {
+        return MAX_TILES_PER_SHEET;
+    }
+
     public List<String> contactSheets(List<Frame> frames) {
         if (frames == null || frames.isEmpty()) {
             return List.of();

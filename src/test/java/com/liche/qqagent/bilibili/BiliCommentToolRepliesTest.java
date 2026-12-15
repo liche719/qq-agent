@@ -7,6 +7,10 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -198,5 +202,32 @@ class BiliCommentToolRepliesTest {
             count++;
         }
         return count;
+    }
+
+    @Test
+    void successfulSendIsNotReportedAsFailureWhenLedgerBreaks() throws Exception {
+        BilibiliClient localClient = mock(BilibiliClient.class);
+        BiliCommentGuard guard = mock(BiliCommentGuard.class);
+        BiliCommentLogRepository localComments = mock(BiliCommentLogRepository.class);
+        when(localClient.configured()).thenReturn(true);
+        when(localClient.videoInfo(any())).thenReturn(
+                new BilibiliClient.VideoInfo("BV1top000001", 42L, "标题", "", "UP", 100, List.of()));
+        when(guard.reject(anyString(), anyString(), any())).thenReturn(java.util.Optional.empty());
+        when(localClient.comment(42L, "好评", null, null))
+                .thenReturn(new BilibiliClient.CommentResult(0, "ok", 123L));
+        when(localClient.myDisplayName()).thenReturn("笨鱼");
+        // 评论已经发出去了，但记账/计数炸了
+        org.mockito.Mockito.doThrow(new RuntimeException("ledger down")).when(guard)
+                .record(anyString(), anyLong(), anyString(), anyString(), any(), any(), any());
+        when(guard.todayCount()).thenThrow(new RuntimeException("db down"));
+        BiliCommentTool localTool = new BiliCommentTool(localClient, guard, localComments,
+                (dev.langchain4j.model.chat.ChatModel) null,
+                (com.liche.qqagent.media.ImageGenClient) null);
+
+        ToolBusinessResult result = localTool.commentBilibili("BV1top000001", "好评", null, null, null);
+
+        assertTrue(result.successful(), "发都发出去了，记账炸了不能报成失败：" + result.content());
+        assertTrue(result.content().contains("已经发出去了"), result.content());
+        assertTrue(result.content().contains("rpid=123"), result.content());
     }
 }

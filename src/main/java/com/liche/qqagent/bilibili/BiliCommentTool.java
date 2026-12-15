@@ -244,27 +244,48 @@ public class BiliCommentTool implements com.liche.qqagent.tool.AgentToolProvider
             }
         }
 
+        BilibiliClient.CommentResult result;
         try {
-            BilibiliClient.CommentResult result = pictures == null || pictures.isEmpty()
+            result = pictures == null || pictures.isEmpty()
                     ? client.comment(aid, message.trim(), rootRpid, parentRpid)
                     : client.commentWithPictures(aid, message.trim(), pictures, rootRpid, parentRpid);
-            guard.record(videoId, aid, title, message.trim(), rootRpid, parentRpid, result);
-            if (!result.ok()) {
-                return ToolBusinessResult.failure("B 站没让发（" + result.code() + "：" + result.message() + "），如实跟他说。");
-            }
-            String me = client.myDisplayName();
-            return ToolBusinessResult.success("已经发出去了" + (pictures != null && !pictures.isEmpty() ? "（带图）" : "")
-                    + "。" + pictureNote + "rpid=" + result.rpid()
-                    + "；视频《" + title + "》；今天第 " + guard.todayCount() + " 条。"
-                    + (me.isBlank() ? "" : "\n这条是用「" + me + "」这个账号发的（就是他的账号）——"
-                    + "要是他问起是哪个号，你就说这个名字。")
-                    + "（B 站回了成功不等于立刻公开可见，可能还在审核，不用因此重发。）");
         } catch (BilibiliClient.BilibiliException exception) {
             return ToolBusinessResult.failure(exception.getMessage());
         } catch (Exception exception) {
-            guard.record(videoId, aid, title, message, rootRpid, parentRpid, null);
+            try {
+                guard.record(videoId, aid, title, message, rootRpid, parentRpid, null);
+            } catch (RuntimeException ledgerFailure) {
+                logIfPossible(ledgerFailure);
+            }
             throw new IllegalStateException("发评论失败：" + exception.getMessage(), exception);
         }
+        // 2026-12-15：已经从 B 站拿到响应，后面记账/计数异常绝不能把"发出去了"改写成"发送失败"
+        try {
+            guard.record(videoId, aid, title, message.trim(), rootRpid, parentRpid, result);
+        } catch (RuntimeException ledgerFailure) {
+            logIfPossible(ledgerFailure);
+        }
+        if (!result.ok()) {
+            return ToolBusinessResult.failure("B 站没让发（" + result.code() + "：" + result.message() + "），如实跟他说。");
+        }
+        String me = "";
+        try {
+            me = client.myDisplayName();
+        } catch (RuntimeException ignored) {
+            // 名字取不到不影响"已发出"这个事实
+        }
+        long today;
+        try {
+            today = guard.todayCount();
+        } catch (RuntimeException ignored) {
+            today = -1;
+        }
+        return ToolBusinessResult.success("已经发出去了" + (pictures != null && !pictures.isEmpty() ? "（带图）" : "")
+                + "。" + pictureNote + "rpid=" + result.rpid()
+                + "；视频《" + title + "》；今天第 " + today + " 条。"
+                + (me.isBlank() ? "" : "\n这条是用「" + me + "」这个账号发的（就是他的账号）——"
+                + "要是他问起是哪个号，你就说这个名字。")
+                + "（B 站回了成功不等于立刻公开可见，可能还在审核，不用因此重发。）");
     }
     /** 画一张图并传到 B 站图床；失败返回 null（评论照发，只是没图） */
     private java.util.List<BilibiliClient.UploadedImage> drawAndUpload(String prompt) throws Exception {

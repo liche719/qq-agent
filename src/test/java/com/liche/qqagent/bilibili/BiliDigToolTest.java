@@ -34,7 +34,8 @@ class BiliDigToolTest {
     private static DeepSeekSearchClient searchClient(List<SearxngClient.SearchHit> hits) {
         DeepSeekSearchClient deepSeek = mock(DeepSeekSearchClient.class);
         when(deepSeek.enabled()).thenReturn(true);
-        when(deepSeek.search(anyString(), any())).thenReturn(hits);
+        when(deepSeek.searchWithOutcome(anyString(), any()))
+                .thenReturn(new DeepSeekSearchClient.SearchOutcome(hits, false, ""));
         return deepSeek;
     }
 
@@ -82,7 +83,7 @@ class BiliDigToolTest {
         new BiliDigTool(deepSeek).digBilibili("  AI 记忆  ", 7);
 
         ArgumentCaptor<LocalDate> after = ArgumentCaptor.forClass(LocalDate.class);
-        verify(deepSeek).search(eq("AI 记忆 site:bilibili.com"), after.capture());
+        verify(deepSeek).searchWithOutcome(eq("AI 记忆 site:bilibili.com"), after.capture());
         assertEquals(LocalDate.now().minusDays(7), after.getValue());
     }
 
@@ -91,7 +92,7 @@ class BiliDigToolTest {
         DeepSeekSearchClient deepSeek = searchClient(List.of(
                 hit("https://www.bilibili.com/video/BV1aa", "视频", "摘要")));
         new BiliDigTool(deepSeek).digBilibili("AI", 0);
-        verify(deepSeek).search(eq("AI site:bilibili.com"), isNull());
+        verify(deepSeek).searchWithOutcome(eq("AI site:bilibili.com"), isNull());
     }
 
     @Test
@@ -110,10 +111,25 @@ class BiliDigToolTest {
         BiliDigTool tool = new BiliDigTool(deepSeek);
 
         assertTrue(tool.digBilibili("  ", null).content().contains("没给关键词"));
-        verify(deepSeek, never()).search(anyString(), any());
+        verify(deepSeek, never()).searchWithOutcome(anyString(), any());
 
         when(deepSeek.enabled()).thenReturn(false);
         assertTrue(tool.digBilibili("AI", null).content().contains("没有能用的网页搜索"));
-        verify(deepSeek, never()).search(anyString(), any());
+        verify(deepSeek, never()).searchWithOutcome(anyString(), any());
+    }
+
+    @Test
+    void searchFailureIsReportedNotAsNoMatch() {
+        DeepSeekSearchClient deepSeek = mock(DeepSeekSearchClient.class);
+        when(deepSeek.enabled()).thenReturn(true);
+        when(deepSeek.searchWithOutcome(anyString(), any()))
+                .thenReturn(new DeepSeekSearchClient.SearchOutcome(List.of(), true, "HTTP 503"));
+
+        ToolBusinessResult result = new BiliDigTool(deepSeek).digBilibili("AI", null);
+
+        assertFalse(result.successful(), result.content());
+        assertTrue(result.content().contains("搜索接口出错"), result.content());
+        assertTrue(result.content().contains("HTTP 503"), result.content());
+        assertFalse(result.content().contains("没找到 B 站的视频"), result.content());
     }
 }

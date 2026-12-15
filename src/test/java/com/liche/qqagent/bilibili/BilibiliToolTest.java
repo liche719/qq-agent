@@ -163,4 +163,22 @@ class BilibiliToolTest {
     private static BilibiliClient.VideoInfo info(String title, String desc, List<BilibiliClient.Page> pages) {
         return new BilibiliClient.VideoInfo(BVID, 42L, title, desc, "UP主", 100, pages);
     }
+
+    @Test
+    void outOfRangePageIsReportedAndFallsBackToFirstPage() throws Exception {
+        BilibiliClient.VideoInfo info = new BilibiliClient.VideoInfo(BVID, 42L, "标题", "", "UP", 100,
+                List.of(new BilibiliClient.Page(1, 456L, "P1", 100),
+                        new BilibiliClient.Page(2, 457L, "P2", 120)));
+        when(client.parse(BVID)).thenReturn(new BilibiliClient.VideoRef(BVID, 42L, 99));
+        when(client.videoInfo(any())).thenReturn(info);
+        when(client.transcript(BVID, 456L, MAX_TRANSCRIPT_CHARS))
+                .thenReturn(new BilibiliClient.Transcript(true, "", "zh-CN", false, "字幕内容"));
+
+        ToolBusinessResult result = tool.readBilibiliVideo(BVID);
+
+        assertTrue(result.successful(), result.content());
+        assertTrue(result.content().contains("第 99 P 不存在"), result.content());
+        assertTrue(result.content().contains("读的是第 1 P"), result.content());
+        verify(client).transcript(BVID, 456L, MAX_TRANSCRIPT_CHARS);
+    }
 }

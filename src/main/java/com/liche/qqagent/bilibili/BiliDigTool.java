@@ -46,13 +46,18 @@ public class BiliDigTool implements com.liche.qqagent.tool.AgentToolProvider {
             return ToolBusinessResult.failure("现在没有能用的网页搜索（DeepSeek 搜索没配），这轮定向找不了。");
         }
         LocalDate after = days == null || days <= 0 ? null : LocalDate.now().minusDays(days);
-        List<SearxngClient.SearchHit> hits;
+        DeepSeekSearchClient.SearchOutcome outcome;
         try {
-            hits = deepSeek.search(keyword + " site:bilibili.com", after);
+            outcome = deepSeek.searchWithOutcome(keyword + " site:bilibili.com", after);
         } catch (RuntimeException exception) {
             throw new IllegalStateException("定向找 B 站视频失败：" + exception.getMessage(), exception);
         }
-        List<SearxngClient.SearchHit> videos = hits.stream()
+        if (outcome.failed()) {
+            // 搜索接口挂了 ≠ 没找到：别把故障说成"没有匹配的视频"
+            return ToolBusinessResult.failure("定向找 B 站视频失败：" + outcome.error()
+                    + "（是搜索接口出错了，不是没找到）。");
+        }
+        List<SearxngClient.SearchHit> videos = outcome.hits().stream()
                 .filter(hit -> hit.url() != null && hit.url().contains("bilibili.com/video/"))
                 .limit(MAX_RESULTS)
                 .toList();

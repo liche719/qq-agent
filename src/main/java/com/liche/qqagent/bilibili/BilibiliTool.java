@@ -106,6 +106,11 @@ public class BilibiliTool implements AgentToolProvider {
                 return ToolBusinessResult.success(out.toString());
             }
 
+            Integer requestedPage = ref.page();
+            if (requestedPage != null && (requestedPage < 1 || requestedPage > info.pages().size())) {
+                out.append("（注意：他说的第 ").append(requestedPage).append(" P 不存在，这个视频一共 ")
+                        .append(info.pages().size()).append(" P；下面读的是第 1 P）\n");
+            }
             BilibiliClient.Page page = pickPage(info, ref);
             if (info.pages().size() > 1) {
                 out.append("分P：第 ").append(page.index()).append('/').append(info.pages().size())
@@ -441,7 +446,7 @@ public class BilibiliTool implements AgentToolProvider {
             if (sheets.isEmpty()) {
                 return FrameLook.failed("抽帧：抽到画面了但拼图失败，这次没看成。\n");
             }
-            int perSheet = (int) Math.ceil(frames.frames().size() / (double) sheets.size());
+            int perSheet = com.liche.qqagent.media.VideoFrameService.tilesPerSheet();
             for (int i = 0; i < sheets.size(); i++) {
                 int from = i * perSheet;
                 int to = Math.min(frames.frames().size(), from + perSheet);

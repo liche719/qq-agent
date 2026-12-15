@@ -815,46 +815,63 @@ public class BilibiliClient {
         if (aid <= 0 || rootRpid <= 0) {
             return result;
         }
-        int size = Math.max(1, Math.min(20, limit));
-        Request request = new Request.Builder()
-                .url(API + "/x/v2/reply/reply?oid=" + aid + "&type=1&root=" + rootRpid
-                        + "&ps=" + size + "&pn=1")
-                .header("User-Agent", USER_AGENT)
-                .header("Referer", "https://www.bilibili.com/video/av" + aid)
-                .header("Cookie", cookieHeader())
-                .get()
-                .build();
-        try (Response response = http.newCall(request).execute()) {
-            if (!response.isSuccessful() || response.body() == null) {
-                throw new IOException("B 站回复接口 HTTP " + response.code());
-            }
-            JsonNode json = objectMapper.readTree(response.body().string());
-            int code = json.path("code").asInt(-1);
-            if (code != 0) {
-                // -352 = 风控；其他码也照实说，别让调用方以为"没人回复"
-                throw new BilibiliException("拉回复失败（code " + code + "）："
-                        + json.path("message").asText(""));
-            }
-            JsonNode arr = json.path("data").path("replies");
-            if (arr == null || !arr.isArray()) {
-                return result;
-            }
-            for (JsonNode node : arr) {
-                long rpid = node.path("rpid").asLong(0);
-                if (rpid <= 0) {
-                    continue;
+        int wanted = Math.max(1, limit);
+        int size = Math.min(20, wanted);
+        int maxPages = Math.max(1, (int) Math.ceil(wanted / (double) size));
+        for (int page = 1; page <= maxPages && result.size() < wanted; page++) {
+            Request request = new Request.Builder()
+                    .url(API + "/x/v2/reply/reply?oid=" + aid + "&type=1&root=" + rootRpid
+                            + "&ps=" + size + "&pn=" + page)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Referer", "https://www.bilibili.com/video/av" + aid)
+                    .header("Cookie", cookieHeader())
+                    .get()
+                    .build();
+            int before = result.size();
+            try (Response response = http.newCall(request).execute()) {
+                if (!response.isSuccessful() || response.body() == null) {
+                    if (page > 1) {
+                        break; // 后面页拉不到就保留已拉到的
+                    }
+                    throw new IOException("B 站回复接口 HTTP " + response.code());
                 }
-                result.add(new CommentReply(
-                        rpid,
-                        node.path("root").asLong(0),
-                        node.path("parent").asLong(0),
-                        node.path("mid").asLong(0),
-                        node.path("member").path("uname").asText(""),
-                        node.path("content").path("message").asText(""),
-                        node.path("ctime").asLong(0)));
+                JsonNode json = objectMapper.readTree(response.body().string());
+                int code = json.path("code").asInt(-1);
+                if (code != 0) {
+                    if (page > 1) {
+                        break;
+                    }
+                    // -352 = 风控；其他码也照实说，别让调用方以为"没人回复"
+                    throw new BilibiliException("拉回复失败（code " + code + "）："
+                            + json.path("message").asText(""));
+                }
+                JsonNode arr = json.path("data").path("replies");
+                if (arr == null || !arr.isArray() || arr.isEmpty()) {
+                    break;
+                }
+                for (JsonNode node : arr) {
+                    if (result.size() >= wanted) {
+                        break;
+                    }
+                    long rpid = node.path("rpid").asLong(0);
+                    if (rpid <= 0) {
+                        continue;
+                    }
+                    result.add(new CommentReply(
+                            rpid,
+                            node.path("root").asLong(0),
+                            node.path("parent").asLong(0),
+                            node.path("mid").asLong(0),
+                            node.path("member").path("uname").asText(""),
+                            node.path("content").path("message").asText(""),
+                            node.path("ctime").asLong(0)));
+                }
+                if (result.size() - before < size) {
+                    break; // 最后一页（不满一页）
+                }
             }
-            return result;
         }
+        return result;
     }
 
     private String viewError(int code, String message) {
