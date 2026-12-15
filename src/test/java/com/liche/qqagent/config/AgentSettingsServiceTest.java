@@ -21,7 +21,7 @@ class AgentSettingsServiceTest {
 
     private static AgentSettingsService service(AgentSettingRepository repository) {
         return new AgentSettingsService(repository, "Asia/Shanghai",
-                true, true, 10, "interrupt", "", "", "", "");
+                true, true, 10, "interrupt", "", "", "", "", false, true, true);
     }
 
     private static AgentSetting row(String key, String value) {
@@ -97,7 +97,7 @@ class AgentSettingsServiceTest {
         when(repository.findAll()).thenReturn(List.of());
         when(repository.save(any(AgentSetting.class))).thenAnswer(invocation -> invocation.getArgument(0));
         AgentSettingsService settings = new AgentSettingsService(repository, "Asia/Shanghai",
-                true, true, 10, "interrupt", "默认私聊提示词", "", "", "");
+                true, true, 10, "interrupt", "默认私聊提示词", "", "", "", false, true, true);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("directPrompt", "改过");
@@ -170,7 +170,7 @@ class AgentSettingsServiceTest {
         when(repository.findAll()).thenReturn(List.of());
         when(repository.save(any(AgentSetting.class))).thenAnswer(invocation -> invocation.getArgument(0));
         AgentSettingsService settings = new AgentSettingsService(repository, "Asia/Shanghai",
-                true, true, 10, "interrupt", "", "", "DEFAULT-USER", "DEFAULT-GROUP");
+                true, true, 10, "interrupt", "", "", "DEFAULT-USER", "DEFAULT-GROUP", false, true, true);
 
         assertEquals(java.util.Set.of("DEFAULT-USER"), settings.allowedC2cOpenids());
         assertEquals(java.util.Set.of("DEFAULT-GROUP"), settings.allowedGroupOpenids());
@@ -206,5 +206,23 @@ class AgentSettingsServiceTest {
         assertTrue(settings.groupRequireMention(), "开关留空=恢复默认");
         assertEquals(10, settings.groupHistoryLimit(), "数字留空=恢复默认");
         assertEquals("interrupt", settings.messageHandlingMode(), "下拉留空=恢复默认");
+    }
+
+    @Test
+    void replyAndProgressSwitchesDefaultFromConfigAndCanBeOverridden() {
+        AgentSettingRepository repository = mock(AgentSettingRepository.class);
+        when(repository.findAll()).thenReturn(List.of());
+        when(repository.save(any(AgentSetting.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        AgentSettingsService settings = service(repository);
+
+        assertFalse(settings.toolProgressEnabled());
+        assertTrue(settings.replySplitEnabled());
+        assertFalse(settings.streamingEnabled());
+
+        settings.update(Map.of("toolProgressEnabled", "true", "replySplitEnabled", "false",
+                "streamingEnabled", true));
+        assertTrue(settings.toolProgressEnabled());
+        assertFalse(settings.replySplitEnabled());
+        assertTrue(settings.streamingEnabled());
     }
 }

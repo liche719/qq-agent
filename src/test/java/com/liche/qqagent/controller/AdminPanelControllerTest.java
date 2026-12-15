@@ -53,7 +53,9 @@ class AdminPanelControllerTest {
         }
         assertTrue(fieldKeys.containsAll(java.util.Set.of("groupRequireMention", "groupAsOwner",
                 "groupHistoryLimit", "groupPrompt", "messageHandlingMode", "directPrompt",
-                "allowedC2cOpenids", "allowedGroupOpenids")), "设置字段缺失：" + fieldKeys);
+                "allowedC2cOpenids", "allowedGroupOpenids",
+                "toolProgressEnabled", "replySplitEnabled", "streamingEnabled")),
+                "设置字段缺失：" + fieldKeys);
         assertTrue(hasWeeklyActions, "记忆周报按钮组应存在");
         assertTrue(endpoints.stream().anyMatch(e -> e.startsWith("/api/admin/memory/weekly/generate?")), endpoints.toString());
         assertTrue(endpoints.contains("/api/admin/memory/weekly/apply"), endpoints.toString());

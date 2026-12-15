@@ -39,6 +39,9 @@ public class AgentSettingsService {
     public static final String KEY_MESSAGE_HANDLING_MODE = "messageHandlingMode";
     public static final String KEY_ALLOWED_C2C_OPENIDS = "allowedC2cOpenids";
     public static final String KEY_ALLOWED_GROUP_OPENIDS = "allowedGroupOpenids";
+    public static final String KEY_TOOL_PROGRESS_ENABLED = "toolProgressEnabled";
+    public static final String KEY_REPLY_SPLIT_ENABLED = "replySplitEnabled";
+    public static final String KEY_STREAMING_ENABLED = "streamingEnabled";
 
     public static final String MODE_INTERRUPT = "interrupt";
     public static final String MODE_QUEUE = "queue";
@@ -49,7 +52,8 @@ public class AgentSettingsService {
     private static final Set<String> KNOWN_KEYS = Set.of(
             KEY_DIRECT_PROMPT, KEY_GROUP_PROMPT, KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER,
             KEY_GROUP_HISTORY_LIMIT, KEY_MESSAGE_HANDLING_MODE,
-            KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS);
+            KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS,
+            KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED);
 
     private final AgentSettingRepository repository;
     private final ZoneId zone;
@@ -61,6 +65,9 @@ public class AgentSettingsService {
     private final String defaultGroupPrompt;
     private final String defaultAllowedC2cOpenids;
     private final String defaultAllowedGroupOpenids;
+    private final boolean defaultToolProgressEnabled;
+    private final boolean defaultReplySplitEnabled;
+    private final boolean defaultStreamingEnabled;
 
     /** key → 覆盖值；只在启动时整表读一次，之后由 {@link #update} 维护 */
     private final Map<String, String> overrides = new ConcurrentHashMap<>();
@@ -74,7 +81,10 @@ public class AgentSettingsService {
                                 @Value("${qq.direct-prompt:}") String defaultDirectPrompt,
                                 @Value("${qq.group-prompt:}") String defaultGroupPrompt,
                                 @Value("${qq.allowed-c2c-openids:}") String defaultAllowedC2cOpenids,
-                                @Value("${qq.allowed-group-openids:}") String defaultAllowedGroupOpenids) {
+                                @Value("${qq.allowed-group-openids:}") String defaultAllowedGroupOpenids,
+                                @Value("${agent.tool-progress-enabled:false}") boolean defaultToolProgressEnabled,
+                                @Value("${agent.reply-split.enabled:true}") boolean defaultReplySplitEnabled,
+                                @Value("${agent.reply-split.disable-stream:true}") boolean defaultStreamDisabled) {
         this.repository = repository;
         this.zone = parseZone(timeZone);
         this.defaultGroupRequireMention = defaultGroupRequireMention;
@@ -85,6 +95,9 @@ public class AgentSettingsService {
         this.defaultGroupPrompt = defaultGroupPrompt == null ? "" : defaultGroupPrompt;
         this.defaultAllowedC2cOpenids = defaultAllowedC2cOpenids == null ? "" : defaultAllowedC2cOpenids;
         this.defaultAllowedGroupOpenids = defaultAllowedGroupOpenids == null ? "" : defaultAllowedGroupOpenids;
+        this.defaultToolProgressEnabled = defaultToolProgressEnabled;
+        this.defaultReplySplitEnabled = defaultReplySplitEnabled;
+        this.defaultStreamingEnabled = !defaultStreamDisabled;
         for (AgentSetting row : repository.findAll()) {
             if (row == null || row.getSettingKey() == null || row.getSettingValue() == null) {
                 continue;
@@ -132,6 +145,21 @@ public class AgentSettingsService {
     /** 私聊白名单（openid）；空集合 = 不限制 */
     public java.util.Set<String> allowedC2cOpenids() {
         return parseOpenidSet(text(KEY_ALLOWED_C2C_OPENIDS, defaultAllowedC2cOpenids), false);
+    }
+
+    /** 是否展示工具调用进度（「正在搜索…」这类过程消息） */
+    public boolean toolProgressEnabled() {
+        return bool(KEY_TOOL_PROGRESS_ENABLED, defaultToolProgressEnabled);
+    }
+
+    /** 是否启用多气泡回复 */
+    public boolean replySplitEnabled() {
+        return bool(KEY_REPLY_SPLIT_ENABLED, defaultReplySplitEnabled);
+    }
+
+    /** 是否允许流式输出（与多气泡冲突：开着时第一条气泡流式回放） */
+    public boolean streamingEnabled() {
+        return bool(KEY_STREAMING_ENABLED, defaultStreamingEnabled);
     }
 
     /** 群白名单（group_openid，可带 qq-group: 前缀）；空集合 = 不限制 */
@@ -209,7 +237,8 @@ public class AgentSettingsService {
         List<Map<String, Object>> items = new ArrayList<>();
         String[] keys = {KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER, KEY_GROUP_HISTORY_LIMIT,
                 KEY_MESSAGE_HANDLING_MODE, KEY_GROUP_PROMPT, KEY_DIRECT_PROMPT,
-                KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS};
+                KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS,
+                KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED};
         for (String key : keys) {
             items.add(item(key));
         }
@@ -292,6 +321,27 @@ public class AgentSettingsService {
                 item.put("value", text(KEY_ALLOWED_GROUP_OPENIDS, defaultAllowedGroupOpenids));
                 item.put("defaultValue", defaultAllowedGroupOpenids);
             }
+            case KEY_TOOL_PROGRESS_ENABLED -> {
+                item.put("label", "显示工具调用进度");
+                item.put("type", "boolean");
+                item.put("description", "工具干活时推「正在搜索…」「正在看视频…」这类过程消息");
+                item.put("value", toolProgressEnabled());
+                item.put("defaultValue", defaultToolProgressEnabled);
+            }
+            case KEY_REPLY_SPLIT_ENABLED -> {
+                item.put("label", "多气泡回复");
+                item.put("type", "boolean");
+                item.put("description", "把一条长回复拆成 1~4 个气泡发（更像人；关掉=整条一次发）");
+                item.put("value", replySplitEnabled());
+                item.put("defaultValue", defaultReplySplitEnabled);
+            }
+            case KEY_STREAMING_ENABLED -> {
+                item.put("label", "流式输出");
+                item.put("type", "boolean");
+                item.put("description", "回复边生成边显示（与多气泡冲突：开着时第一条气泡流式回放）");
+                item.put("value", streamingEnabled());
+                item.put("defaultValue", defaultStreamingEnabled);
+            }
             default -> {
                 item.put("label", "私聊补充提示词");
                 item.put("type", "textarea");
@@ -310,7 +360,8 @@ public class AgentSettingsService {
                     KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS -> {
                 return clipPrompt(String.valueOf(value));
             }
-            case KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER -> {
+            case KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER,
+                    KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED -> {
                 if (value instanceof String text && text.isBlank()) {
                     return null;
                 }

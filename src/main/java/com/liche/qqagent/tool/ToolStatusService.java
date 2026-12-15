@@ -37,6 +37,18 @@ public class ToolStatusService {
 
     private final List<ChatChannel> channels;
     private final boolean progressEnabled;
+    /** 运行时设置（2026-12-15）：面板改了「显示工具调用进度」立刻生效；用 setter 注入避免构造器变动 */
+    private com.liche.qqagent.config.AgentSettingsService agentSettingsService;
+
+    @Autowired(required = false)
+    public void setAgentSettingsService(com.liche.qqagent.config.AgentSettingsService agentSettingsService) {
+        this.agentSettingsService = agentSettingsService;
+    }
+
+    private boolean effectiveProgressEnabled() {
+        return agentSettingsService != null ? agentSettingsService.toolProgressEnabled() : progressEnabled;
+    }
+
     private final ThreadLocal<StatusContext> current = new ThreadLocal<>();
 
     @Autowired
@@ -107,7 +119,7 @@ public class ToolStatusService {
 
     public void push(String text) {
         StatusContext context = current.get();
-        if (!progressEnabled || context == null || context.sent || channels.isEmpty()) {
+        if (!effectiveProgressEnabled() || context == null || context.sent || channels.isEmpty()) {
             return;
         }
         ChatChannel c = channelFor(context.channel);

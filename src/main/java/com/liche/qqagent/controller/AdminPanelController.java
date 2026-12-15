@@ -269,6 +269,15 @@ public class AdminPanelController {
                 form("私聊设置", "/api/admin/settings", "/api/admin/settings", "保存私聊设置",
                         "私聊补充提示词只在私聊里追加到人设后面。",
                         List.of(field("directPrompt", "私聊补充提示词", "textarea", null, null))),
+                form("回复与进度", "/api/admin/settings", "/api/admin/settings", "保存回复与进度设置",
+                        "这三个是全局开关；工具进度是「正在搜索…」这类过程消息。",
+                        List.of(
+                                field("toolProgressEnabled", "显示工具调用进度（开/关）", "select", null,
+                                        List.of(option("true", "开"), option("false", "关"))),
+                                field("replySplitEnabled", "多气泡回复（开/关）", "select", null,
+                                        List.of(option("true", "开"), option("false", "关"))),
+                                field("streamingEnabled", "流式输出（开/关）", "select", null,
+                                        List.of(option("true", "开"), option("false", "关"))))),
                 form("访问白名单", "/api/admin/settings", "/api/admin/settings", "保存白名单",
                         "留空=不限制；多个 openid 用逗号或换行分隔。白名单在消息进入 Agent 前拦截。",
                         List.of(

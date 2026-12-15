@@ -46,6 +46,17 @@ public class ReplySplitter {
     /** 两个气泡之间随机停这么久（2026-10-24 用户要"活人感"：固定 900ms 像机器） */
     private final long delayMinMillis;
     private final long delayMaxMillis;
+    /** 运行时设置（2026-12-15）：面板改了多气泡/流式开关立刻生效；用 setter 注入避免构造器变动 */
+    private com.liche.qqagent.config.AgentSettingsService agentSettingsService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAgentSettingsService(com.liche.qqagent.config.AgentSettingsService agentSettingsService) {
+        this.agentSettingsService = agentSettingsService;
+    }
+
+    private boolean effectiveEnabled() {
+        return agentSettingsService != null ? agentSettingsService.replySplitEnabled() : enabled;
+    }
 
     public ReplySplitter(@Value("${agent.reply-split.enabled:true}") boolean enabled,
                          @Value("${agent.reply-split.disable-stream:false}") boolean disableStream,
@@ -99,7 +110,7 @@ public class ReplySplitter {
 
     /** 拆分是否真的会生效（关掉开关或只允许 1 条时等于没开） */
     public boolean active() {
-        return enabled && maxBubbles > 1;
+        return effectiveEnabled() && maxBubbles > 1;
     }
 
     /**
@@ -110,7 +121,7 @@ public class ReplySplitter {
      * {@code agent.reply-split.disable-stream} 设成 false（那就只剩一条）。
      */
     public boolean disablesStream() {
-        return disableStream;
+        return agentSettingsService != null ? !agentSettingsService.streamingEnabled() : disableStream;
     }
 
     /**
@@ -122,7 +133,7 @@ public class ReplySplitter {
             return List.of();
         }
         int limit = Math.max(1, Math.min(maxBubbles, budget));
-        if (!enabled || limit == 1) {
+        if (!effectiveEnabled() || limit == 1) {
             // 2026-11-01 修：不拆分时原来直接返回原文，模型写的 ||| 和开头换行会原样发出去
             // （用户实测看到「|||」和回复开头的空行）。这里也要清一遍。
             return List.of(sanitize(text));
