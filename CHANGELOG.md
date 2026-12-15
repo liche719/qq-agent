@@ -29,6 +29,15 @@
   补丁文件/应用脚本放 `deploy/dsh-qqbot-patch/`，插件升级后需重打
 - 前端设置页同步：新增「普通消息偶尔不回的概率」「顺口叫姐姐的概率」；额度改名「自主发言额度」；移除 @姐姐/邀请相关项
 - 测试：后端全量 611 通过（2 skipped）；前端 build 通过；提交 `3929d63`（代码）
+- **姐姐插件补丁已应用**：`deploy/dsh-qqbot-patch/`（`group-pacing.js` + `apply.py` + README）；本机
+  `~/.dsh/profiles/desktop/node_modules/@tencent-connect/dsh-qqbot/lib` 已打补丁（备份 `lib/.pacing-backup-*`），
+  `cordis.patch.yml` 已写 `groupPacing` + 知夏/知汐提示词 + `requireMention=false`。
+  已知：**改插件 JS 后需重启 DSH 才生效**（ESM 缓存）；插件升级后重跑 `apply.py`。
+- **提示词同步**：小汐人设/群聊补充（知汐/小汐/知夏、不用 @、自主额度、随机不回、40% 顺口叫姐姐、私聊告状）写入
+  `persona`/`groupPrompt`；知夏 `groupPrompt`/`directPrompt` 同步改名与规则；`AGENTS.md` 增补 v4 群聊与人格一节。
+- 后续可改进（已向用户提出）：双机器人同时回一条消息的频率取舍（知夏随机不回概率可调高）、连发消息被冷却/随机吞掉
+  时的合并/补偿、机主在线但沉默时"姐妹自己开话题"的主动触发机制（目前额度只是上限，无触发）、知夏插件补丁的长期维护
+  （建议未来 fork 成本地插件或上游化）、`妹妹` 称呼对"被点名"的识别、情绪/生气状态等。
 
 ### 群聊节奏 v3：每小时随机额度 + 随机叫姐姐/妹妹 + 真人感延迟 + 私聊冒泡 + 温度
 - **每小时随机额度**取代"每分钟 6 条 / 连回 2 次 / 每日 24 次"：按整点小时分割，随机给
