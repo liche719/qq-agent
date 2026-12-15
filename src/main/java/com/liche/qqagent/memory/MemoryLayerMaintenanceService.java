@@ -169,6 +169,48 @@ public class MemoryLayerMaintenanceService {
     }
 
     /**
+     * 只按给定 id 过期 ACTIVE TASK（人工审阅后的选择性清理）。
+     *
+     * <p>为什么不用 {@link #expireStaleTasks} 一把梭：生产 dry-run 的 46 条里混着
+     * "寒假实习/面试准备/留级线/学工办电话"这类仍然有用的条目，按时间一刀切会误伤。
+     * 所以由管理员看过清单后把"确实过时"的 id 传进来。
+     */
+    @Transactional
+    public Map<String, Object> expireTasksByIds(boolean apply, java.util.Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            Map<String, Object> empty = new LinkedHashMap<>();
+            empty.put("applied", apply);
+            empty.put("count", 0);
+            empty.put("items", List.of());
+            return empty;
+        }
+        java.util.Set<Long> wanted = new java.util.HashSet<>(ids);
+        LocalDateTime now = LocalDateTime.now();
+        List<Memory> targets = activeMemories().stream()
+                .filter(memory -> Memory.KIND_TASK.equals(memory.getKind()))
+                .filter(memory -> memory.getId() != null && wanted.contains(memory.getId()))
+                .toList();
+        int expired = 0;
+        for (Memory memory : targets) {
+            if (!apply) {
+                continue;
+            }
+            memory.setStatus(MemoryStatus.EXPIRED.name());
+            memory.setUpdatedAt(now);
+            memory.setLastDecisionAt(now);
+            repository.save(memory);
+            changeLogRepository.save(new MemoryChangeLog(memory.getUserId(), "EXPIRE", CHANGE_LAYER,
+                    memory.getId(), memory.getContent(), memory.getContent(),
+                    "人工审阅后标记过期（选择性清理）", "ADMIN"));
+            expired++;
+        }
+        Map<String, Object> result = briefResult(apply, targets);
+        result.put("expired", expired);
+        log.info("TASK 选择性过期 applied={} targets={} expired={}", apply, targets.size(), expired);
+        return result;
+    }
+
+    /**
      * 合并 EXPERIENCE 的近似重复组：每组保留<b>最近更新的那条</b>，其余标 SUPERSEDED 并指向保留者。
      * 相似度用写入时同一套 {@link MemoryContentSimilarity}（极性相反的句子不算重复）。
      */

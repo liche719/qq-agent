@@ -356,13 +356,31 @@ public class AdminMemoryController {
      * EXPERIENCE 近似重复合并。传 {@code apply=true} 才写库；不物理删除。
      */
     @PostMapping("/layers/repair")
-    public Map<String, Object> layerRepair(@RequestParam(value = "apply", defaultValue = "false") boolean apply) {
+    public Map<String, Object> layerRepair(@RequestParam(value = "apply", defaultValue = "false") boolean apply,
+                                           @RequestParam(value = "backfill", defaultValue = "true") boolean backfill,
+                                           @RequestParam(value = "expire", defaultValue = "true") boolean expire,
+                                           @RequestParam(value = "dedupe", defaultValue = "true") boolean dedupe) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("apply", apply);
-        result.put("backfillTaskValidity", layerMaintenance.backfillTaskValidity(apply));
-        result.put("expireStaleTasks", layerMaintenance.expireStaleTasks(apply));
-        result.put("dedupeExperiences", layerMaintenance.dedupeExperiences(apply));
+        if (backfill) {
+            result.put("backfillTaskValidity", layerMaintenance.backfillTaskValidity(apply));
+        }
+        if (expire) {
+            result.put("expireStaleTasks", layerMaintenance.expireStaleTasks(apply));
+        }
+        if (dedupe) {
+            result.put("dedupeExperiences", layerMaintenance.dedupeExperiences(apply));
+        }
         return result;
+    }
+
+    /**
+     * 按 id 选择性过期 TASK（人工审阅过干跑清单后的清理）：ids 用逗号分隔，如 {@code ids=73,91}。
+     */
+    @PostMapping("/layers/expire-tasks")
+    public Map<String, Object> expireTasks(@RequestParam(value = "apply", defaultValue = "false") boolean apply,
+                                           @RequestParam(value = "ids", required = false) List<Long> ids) {
+        return layerMaintenance.expireTasksByIds(apply, ids);
     }
 
     @PostMapping("/reclassify")

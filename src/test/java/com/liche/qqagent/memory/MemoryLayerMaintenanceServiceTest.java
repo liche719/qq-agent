@@ -149,6 +149,32 @@ class MemoryLayerMaintenanceServiceTest {
     }
 
     @Test
+    void expireTasksByIdsOnlyTouchesGivenActiveTasks() {
+        MemoryRepository repository = mock(MemoryRepository.class);
+        MemoryChangeLogRepository changeLogs = mock(MemoryChangeLogRepository.class);
+        Memory keep = mem(10, Memory.KIND_TASK, "要保留的", MemoryStatus.ACTIVE,
+                NOW.minusDays(100), NOW.minusDays(90), null);
+        Memory drop = mem(11, Memory.KIND_TASK, "要过期的", MemoryStatus.ACTIVE,
+                NOW.minusDays(100), NOW.minusDays(90), null);
+        when(repository.findAll()).thenReturn(List.of(keep, drop));
+        MemoryLayerMaintenanceService service = new MemoryLayerMaintenanceService(repository, noDuplicates(), changeLogs);
+
+        service.expireTasksByIds(false, List.of(11L));
+        verify(repository, never()).save(any());
+
+        Map<String, Object> result = service.expireTasksByIds(true, List.of(11L));
+        assertEquals(MemoryStatus.EXPIRED.name(), drop.getStatus());
+        assertEquals(MemoryStatus.ACTIVE.name(), keep.getStatus());
+        assertEquals(1, result.get("expired"));
+        verify(repository).save(drop);
+        verify(repository, never()).save(keep);
+        verify(changeLogs).save(any(MemoryChangeLog.class));
+
+        Map<String, Object> empty = service.expireTasksByIds(true, List.of());
+        assertEquals(0, empty.get("count"));
+    }
+
+    @Test
     void noDuplicatesWhenSimilaritySaysNo() {
         MemoryRepository repository = mock(MemoryRepository.class);
         Memory a = mem(1, Memory.KIND_EXPERIENCE, "经历甲", MemoryStatus.ACTIVE,
