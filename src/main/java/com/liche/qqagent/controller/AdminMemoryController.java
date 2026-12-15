@@ -50,6 +50,8 @@ public class AdminMemoryController {
     private final com.liche.qqagent.memory.MemoryFactMaintenanceService factMaintenance;
     /** 画像/经历/任务三层体检与修复（2026-12-15） */
     private final com.liche.qqagent.memory.MemoryLayerMaintenanceService layerMaintenance;
+    /** 记忆周报 + 整理建议（2026-12-15） */
+    private final com.liche.qqagent.memory.MemoryWeeklyService weeklyService;
 
     public AdminMemoryController(MemoryExtractionRunRepository runs,
                                  MemoryChangeLogRepository changeLogs,
@@ -59,7 +61,8 @@ public class AdminMemoryController {
                                  com.liche.qqagent.agent.MemoryLoader memoryLoader,
                                  com.liche.qqagent.memory.MemoryService memoryService,
                                  com.liche.qqagent.memory.MemoryFactMaintenanceService factMaintenance,
-                                 com.liche.qqagent.memory.MemoryLayerMaintenanceService layerMaintenance) {
+                                 com.liche.qqagent.memory.MemoryLayerMaintenanceService layerMaintenance,
+                                 com.liche.qqagent.memory.MemoryWeeklyService weeklyService) {
         this.runs = runs;
         this.changeLogs = changeLogs;
         this.factService = factService;
@@ -69,6 +72,7 @@ public class AdminMemoryController {
         this.memoryService = memoryService;
         this.factMaintenance = factMaintenance;
         this.layerMaintenance = layerMaintenance;
+        this.weeklyService = weeklyService;
     }
 
     /**
@@ -319,6 +323,37 @@ public class AdminMemoryController {
      * <p>默认 **dry-run**（{@code apply=false}）：只返回"会分成什么样"，不写库。
      * 确认分布合理后再传 {@code apply=true}。
      */
+    /**
+     * 生成一期记忆周报（2026-12-15）。默认 dry-run：只生成落库不投递；{@code publish=true} 才主动发一条短消息。
+     */
+    @PostMapping("/weekly/generate")
+    public Map<String, Object> weeklyGenerate(@RequestParam(value = "useLlm", defaultValue = "true") boolean useLlm,
+                                              @RequestParam(value = "publish", defaultValue = "false") boolean publish) {
+        String userId = ownerUserId();
+        if (userId.isBlank()) {
+            return Map.of("accepted", false, "message", "没配「归属人 openid」（ALERT_QQ_OPENID），不知道该给谁出周报。");
+        }
+        return publish ? weeklyService.publish(userId, useLlm) : weeklyService.generateDryRun(userId, useLlm);
+    }
+
+    /** 最近一期记忆周报（解析后的完整内容，含整理建议与是否已应用） */
+    @GetMapping("/weekly/latest")
+    public Map<String, Object> weeklyLatest() {
+        String userId = ownerUserId();
+        Map<String, Object> latest = userId.isBlank() ? null : weeklyService.latest(userId);
+        return latest == null ? Map.of("exists", false) : latest;
+    }
+
+    /** 应用最近一期周报里的整理建议（合并重复经历 + TASK 晋升 PROFILE） */
+    @PostMapping("/weekly/apply")
+    public Map<String, Object> weeklyApply() {
+        String userId = ownerUserId();
+        if (userId.isBlank()) {
+            return Map.of("message", "没配归属人 openid");
+        }
+        return weeklyService.applyLatest(userId);
+    }
+
     /**
      * 事实层只读体检（2026-12-15）：孤儿 subject / 同规范重复 / 过期仍 ACTIVE。
      * 深度调研的结论就来自它查出来的三类脏数据。

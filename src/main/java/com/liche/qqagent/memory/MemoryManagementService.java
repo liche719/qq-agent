@@ -43,6 +43,9 @@ public class MemoryManagementService {
     private final StoredMediaRepository storedMediaRepository;
     private final MemoryContentSimilarity contentSimilarity;
     private final MemoryForgetService memoryForgetService;
+    /** 记忆周报（2026-12-15）：/memory weekly、/memory weekly apply（用字段注入，别动已有构造器/测试） */
+    @Autowired(required = false)
+    private MemoryWeeklyService weeklyService;
 
     @Autowired
     public MemoryManagementService(UserService userService,
@@ -99,6 +102,14 @@ public class MemoryManagementService {
         if ("off".equalsIgnoreCase(trimmed) || "关闭".equals(trimmed)) {
             userService.setMemoryEnabled(userId, false);
             return "自动记忆已关闭。之后的新对话不会再写入长期记忆或持久化对话证据；已有记忆会继续供本次和未来对话参考，你可随时用 /memory 查看或删除。";
+        }
+        if (weeklyService != null && ("weekly".equalsIgnoreCase(trimmed) || "周报".equals(trimmed))) {
+            return weeklyService.latestText(userId);
+        }
+        if (weeklyService != null && ("weekly apply".equalsIgnoreCase(trimmed)
+                || "周报应用".equals(trimmed) || "应用周报".equals(trimmed))) {
+            Map<String, Object> applied = weeklyService.applyLatest(userId);
+            return String.valueOf(applied.getOrDefault("message", "已应用"));
         }
         String reference = forgetReference(trimmed);
         if (reference != null) {
