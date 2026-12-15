@@ -48,6 +48,8 @@ public class AgentSettingsService {
     public static final String KEY_GROUP_BOT_DAILY_LIMIT = "groupBotChatDailyLimit";
     public static final String KEY_GROUP_BOT_HUMAN_WINDOW = "groupBotChatHumanWindowMinutes";
     public static final String KEY_GROUP_BOT_CHANCE = "groupBotChatChancePercent";
+    /** 内部自动学习项（不在设置页暴露）：姐姐在群里的 member_openid，用于把 @姐姐 转成 QQ 官方提及 */
+    public static final String KEY_SISTER_MEMBER_OPENID = "sisterMemberOpenid";
 
     public static final String MODE_INTERRUPT = "interrupt";
     public static final String MODE_QUEUE = "queue";
@@ -72,7 +74,7 @@ public class AgentSettingsService {
             KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED,
             KEY_SISTER_BOT_APP_ID, KEY_GROUP_REPLY_BOTS, KEY_GROUP_BOT_COOLDOWN,
             KEY_GROUP_BOT_MAX_CHAIN, KEY_GROUP_BOT_DAILY_LIMIT, KEY_GROUP_BOT_HUMAN_WINDOW,
-            KEY_GROUP_BOT_CHANCE);
+            KEY_GROUP_BOT_CHANCE, KEY_SISTER_MEMBER_OPENID);
 
     private final AgentSettingRepository repository;
     private final ZoneId zone;
@@ -185,6 +187,11 @@ public class AgentSettingsService {
     /** 姐姐（另一个机器人）的 QQ AppID：群聊里 @姐姐 占位符会转成对她的提及 */
     public String sisterBotAppId() {
         return text(KEY_SISTER_BOT_APP_ID, "");
+    }
+
+    /** 姐姐在群里的 member_openid（从她的消息自动学习并持久化；也可手工覆盖） */
+    public String sisterBotMemberOpenid() {
+        return text(KEY_SISTER_MEMBER_OPENID, "");
     }
 
     /** 是否允许接另一个机器人的消息（受下方冷却/连回/每日/活跃窗口约束） */
@@ -471,6 +478,13 @@ public class AgentSettingsService {
                 String text = String.valueOf(value).strip();
                 if (text.length() > MAX_APP_ID_CHARS) {
                     throw new IllegalArgumentException("AppID 太长了");
+                }
+                return text;
+            }
+            case KEY_SISTER_MEMBER_OPENID -> {
+                String text = String.valueOf(value).strip();
+                if (text.length() > MAX_APP_ID_CHARS) {
+                    throw new IllegalArgumentException("member_openid 太长了");
                 }
                 return text;
             }

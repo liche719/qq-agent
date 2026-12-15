@@ -232,6 +232,10 @@ public class QqChannel implements ChatChannel {
     private final ConcurrentMap<String, String> lastBotMsgIds = new ConcurrentHashMap<>();
     /** 自己发出去的群消息 id（留最近 30 条）：平台回显自己的话时不当成别的机器人来触发互聊 */
     private final ConcurrentMap<String, java.util.Deque<String>> ownMessageIds = new ConcurrentHashMap<>();
+    /** 群会话 → 自己的群 member_openid（从自己消息回显学习，用来识别别人 @ 自己） */
+    private final ConcurrentMap<String, String> selfMemberOpenids = new ConcurrentHashMap<>();
+    /** 群会话 → 姐姐的群 member_openid（从她的消息学习；用于 @姐姐 转官方提及） */
+    private final ConcurrentMap<String, String> sisterMemberOpenids = new ConcurrentHashMap<>();
     /** conversationId + msgId -> 接收时间，用于指定消息的被动回复窗口判断。 */
     /** userId -> 输入状态续期任务 */
     private final ConcurrentMap<String, ScheduledFuture<?>> typingTasks = new ConcurrentHashMap<>();
@@ -862,12 +866,22 @@ public class QqChannel implements ChatChannel {
             return;
         }
         String conversationId = QqMessages.groupConversationId(message.groupOpenid());
-        if (message.bot() && isOwnMessage(conversationId, message.messageId())) {
-            log.debug("[qq] ignore own group echo group={} msg={}", message.groupOpenid(), message.messageId());
-            return;
-        }
-        if (!message.bot() && groupChatGovernor != null) {
-            groupChatGovernor.recordHumanMessage(conversationId);
+        if (message.bot()) {
+            if (isOwnMessage(conversationId, message.messageId())) {
+                // 平台回显自己发出去的消息：顺手记住自己的群 member_openid，然后忽略（别自聊）
+                if (!message.memberOpenid().isBlank()) {
+                    selfMemberOpenids.put(conversationId, message.memberOpenid());
+                }
+                log.debug("[qq] ignore own group echo group={} msg={}", message.groupOpenid(), message.messageId());
+                return;
+            }
+            if (!message.memberOpenid().isBlank()) {
+                rememberSisterMember(conversationId, message.memberOpenid());
+            }
+        } else {
+            if (groupChatGovernor != null) {
+                groupChatGovernor.recordHumanMessage(conversationId);
+            }
         }
         String speaker = groupSpeakerLabel(message);
         QqAttachmentParser.Payload payload = message.attachments();
@@ -883,7 +897,9 @@ public class QqChannel implements ChatChannel {
         if (groupHistoryStore != null && !content.isBlank()) {
             groupHistoryStore.record(conversationId, message.messageId(), speaker, content, message.bot());
         }
-        boolean mentioned = atEvent || QqMessageMapper.addressedToSelf(data, selfOpenid, appId);
+        boolean mentioned = atEvent || QqMessageMapper.addressedToSelf(data, selfOpenid, appId)
+                || mentionsSelfMember(data, conversationId)
+                || (message.bot() && content.contains("笨鱼"));
         boolean requireMention = agentSettingsService != null
                 ? agentSettingsService.groupRequireMention() : groupRequireMention;
         boolean addressed;
@@ -895,10 +911,9 @@ public class QqChannel implements ChatChannel {
                 com.liche.qqagent.agent.GroupChatGovernor.Decision decision =
                         groupChatGovernor.tryAcquireBotReply(conversationId, mentioned);
                 addressed = decision.allowed();
-                if (!addressed) {
-                    log.debug("[qq] group bot msg ignored group={} reason={}",
-                            message.groupOpenid(), decision.reason());
-                }
+                log.info("[qq] group bot msg group={} member={} mentioned={} allowed={} reason={} content={}",
+                        message.groupOpenid(), message.memberOpenid(), mentioned, addressed,
+                        decision.reason(), clipForLog(content, 60));
             }
         } else {
             addressed = mentioned || !requireMention;
@@ -1690,7 +1705,7 @@ public class QqChannel implements ChatChannel {
         if (text != null && text.length() > effectiveLimit) {
             return sendLongMessage(userId, replyToMsgId, text);
         }
-        boolean useMarkdown = looksLikeMarkdown(text);
+        boolean useMarkdown = looksLikeMarkdown(text) || needsMarkdownForMention(text);
         return sendPassive(userId, replyToMsgId, text, useMarkdown);
     }
 
@@ -1703,7 +1718,8 @@ public class QqChannel implements ChatChannel {
         if (labeledPages.size() > 1) {
             firstPage += "\n\n发送“继续”查看下一页。";
         }
-        if (!sendPassive(userId, replyToMsgId, firstPage, looksLikeMarkdown(firstPage))) {
+        if (!sendPassive(userId, replyToMsgId, firstPage,
+                looksLikeMarkdown(firstPage) || needsMarkdownForMention(firstPage))) {
             log.warn("[qq] long message delivery failed user={} part=1 total={}", userId, parts.size());
             return false;
         }
@@ -1722,6 +1738,56 @@ public class QqChannel implements ChatChannel {
     /** 粗略判断文本是否含 Markdown 语法（标题/加粗/列表/引用/代码/分隔线） */
     private boolean looksLikeMarkdown(String text) {
         return QqTexts.markdownLike(text, markdownMaxChars);
+    }
+
+    /** 群聊 @ 提及（qqbot-at-user / 旧标记）只有 markdown 消息（msg_type=2）才会被 QQ 解析 */
+    private static boolean needsMarkdownForMention(String text) {
+        return text != null && (text.contains("qqbot-at-user") || text.contains("<@!"));
+    }
+
+    /** 记忆里有没有「别人 @ 了笨鱼」：QQ 群 @ 标记用的是 member_openid（不是 appId） */
+    private boolean mentionsSelfMember(JsonNode data, String conversationId) {
+        String selfMember = selfMemberOpenids.get(conversationId);
+        if (selfMember == null || selfMember.isBlank()) {
+            return false;
+        }
+        if (data.path("content").asText("").contains("<@" + selfMember + ">")) {
+            return true;
+        }
+        for (JsonNode mention : data.path("mentions")) {
+            String mid = mention.path("member_openid").asText("");
+            if (mid.isBlank()) {
+                mid = mention.path("id").asText("");
+            }
+            if (selfMember.equals(mid)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 学到姐姐的群 member_openid：内存记一份，同时持久化到设置（重启后也能直接 @姐姐） */
+    private void rememberSisterMember(String conversationId, String memberOpenid) {
+        String previous = sisterMemberOpenids.put(conversationId, memberOpenid);
+        if (memberOpenid.equals(previous)) {
+            return;
+        }
+        if (agentSettingsService != null && !memberOpenid.equals(agentSettingsService.sisterBotMemberOpenid())) {
+            try {
+                agentSettingsService.update(java.util.Map.of("sisterMemberOpenid", memberOpenid));
+                log.info("[qq] 已记录姐姐的群 member_openid：{}", memberOpenid);
+            } catch (RuntimeException exception) {
+                log.debug("[qq] 持久化姐姐 member_openid 失败：{}", exception.getMessage());
+            }
+        }
+    }
+
+    private static String clipForLog(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String flat = text.replaceAll("\\s+", " ").trim();
+        return flat.length() <= max ? flat : flat.substring(0, max) + "…";
     }
 
     private boolean sendPassive(String userId, String replyToMsgId, String text, boolean markdown) {
@@ -1826,7 +1892,14 @@ public class QqChannel implements ChatChannel {
         if (sisterAppId == null || sisterAppId.isBlank()) {
             return text;
         }
-        String marker = "<@!" + sisterAppId.trim() + ">";
+        String memberOpenid = sisterMemberOpenids.get(conversationId);
+        if (memberOpenid == null || memberOpenid.isBlank()) {
+            memberOpenid = agentSettingsService.sisterBotMemberOpenid();
+        }
+        // 优先用 QQ 官方群 @ 标记（markdown 里渲染成真正的 @姐姐）；还不知道她 member_openid 时退回旧标记
+        String marker = memberOpenid != null && !memberOpenid.isBlank()
+                ? "<qqbot-at-user id=\"" + memberOpenid.trim() + "\" />"
+                : "<@!" + sisterAppId.trim() + ">";
         return text.replace("@姐姐", marker).replace("＠姐姐", marker);
     }
 
