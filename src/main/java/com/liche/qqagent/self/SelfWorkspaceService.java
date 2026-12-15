@@ -202,6 +202,11 @@ public class SelfWorkspaceService {
     /** 删文件或空目录（**不递归**，避免它一条命令清空整个工作区） */
     public String delete(String relative) {
         Path target = resolveInside(relative);
+        // 2026-12-15 修：relative 为 "" 或 "/" 时解析到 root 本身——空工作区会被整个删掉，
+        // 之后写文件会因为"父目录没了"报一个莫名其妙的符号链接错误，直到重启。根目录永远不许删。
+        if (target.equals(root)) {
+            throw new IllegalArgumentException("不能删工作区根目录（只能删里面的文件或空目录）");
+        }
         if (!Files.exists(target)) {
             throw new IllegalArgumentException("不存在：" + relative);
         }

@@ -176,7 +176,8 @@ public final class StancePromoter {
             return new Stats(0, 0, 0, 0, List.of());
         }
         List<Judge> ordered = new ArrayList<>(group);
-        ordered.sort(Comparator.comparing(Judge::at));
+        // at 可空（weight/天数统计都按"空"处理了）——排序也要判空，否则进来一条 at=null 直接 NPE（2026-12-15）
+        ordered.sort(Comparator.comparing(Judge::at, Comparator.nullsLast(Comparator.naturalOrder())));
         Map<String, Integer> perContext = new LinkedHashMap<>();
         Set<LocalDate> days = new LinkedHashSet<>();
         Set<String> contexts = new LinkedHashSet<>();
