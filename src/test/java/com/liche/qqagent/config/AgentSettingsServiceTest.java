@@ -21,7 +21,7 @@ class AgentSettingsServiceTest {
 
     private static AgentSettingsService service(AgentSettingRepository repository) {
         return new AgentSettingsService(repository, "Asia/Shanghai",
-                true, true, 10, "interrupt", "", "");
+                true, true, 10, "interrupt", "", "", "", "");
     }
 
     private static AgentSetting row(String key, String value) {
@@ -97,7 +97,7 @@ class AgentSettingsServiceTest {
         when(repository.findAll()).thenReturn(List.of());
         when(repository.save(any(AgentSetting.class))).thenAnswer(invocation -> invocation.getArgument(0));
         AgentSettingsService settings = new AgentSettingsService(repository, "Asia/Shanghai",
-                true, true, 10, "interrupt", "默认私聊提示词", "");
+                true, true, 10, "interrupt", "默认私聊提示词", "", "", "");
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("directPrompt", "改过");
@@ -143,5 +143,46 @@ class AgentSettingsServiceTest {
         assertEquals("queue", settings.messageHandlingMode());
         settings.update(Map.of("messageHandlingMode", "插话"));
         assertEquals("interrupt", settings.messageHandlingMode());
+    }
+
+    @Test
+    void allowlistsAreEmptyByDefaultAndParsedFromSettings() {
+        AgentSettingRepository repository = mock(AgentSettingRepository.class);
+        when(repository.findAll()).thenReturn(List.of());
+        when(repository.save(any(AgentSetting.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        AgentSettingsService settings = service(repository);
+
+        assertTrue(settings.allowedC2cOpenids().isEmpty());
+        assertTrue(settings.allowedGroupOpenids().isEmpty());
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("allowedC2cOpenids", "  A1, A2\nA3 ");
+        body.put("allowedGroupOpenids", "G1，qq-group:G2; G3");
+        settings.update(body);
+
+        assertEquals(java.util.Set.of("A1", "A2", "A3"), settings.allowedC2cOpenids());
+        assertEquals(java.util.Set.of("G1", "G2", "G3"), settings.allowedGroupOpenids());
+    }
+
+    @Test
+    void whitelistCanBeClearedWithEmptyStringOrResetWithNull() {
+        AgentSettingRepository repository = mock(AgentSettingRepository.class);
+        when(repository.findAll()).thenReturn(List.of());
+        when(repository.save(any(AgentSetting.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        AgentSettingsService settings = new AgentSettingsService(repository, "Asia/Shanghai",
+                true, true, 10, "interrupt", "", "", "DEFAULT-USER", "DEFAULT-GROUP");
+
+        assertEquals(java.util.Set.of("DEFAULT-USER"), settings.allowedC2cOpenids());
+        assertEquals(java.util.Set.of("DEFAULT-GROUP"), settings.allowedGroupOpenids());
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("allowedC2cOpenids", "");
+        settings.update(body);
+        assertTrue(settings.allowedC2cOpenids().isEmpty(), "空字符串=明确清空");
+
+        body.clear();
+        body.put("allowedC2cOpenids", null);
+        settings.update(body);
+        assertEquals(java.util.Set.of("DEFAULT-USER"), settings.allowedC2cOpenids(), "null=恢复默认");
     }
 }

@@ -707,14 +707,9 @@ public class QqChannel implements ChatChannel {
         }
     }
 
-    /** 把 QQ 内联的表情/emoji 标签转成可读文本；连续多个压成一个 */
+    /** 把 QQ 内联的表情/emoji 标签转成可读文本（表情语义见 {@link QqInlineTags}） */
     static String cleanInlineTags(String text) {
-        if (text == null || text.isBlank()) {
-            return "";
-        }
-        String cleaned = text.replaceAll("<(?:face|emoji)[^>]{0,300}>", "[表情]");
-        cleaned = cleaned.replaceAll("(?:\\[表情]){2,}", "[表情]");
-        return cleaned.replaceAll("[ \t]{2,}", " ").trim();
+        return QqInlineTags.clean(text);
     }
 
     private void configureC2cCommandPanel() {
@@ -732,6 +727,10 @@ public class QqChannel implements ChatChannel {
         String msgId = message.messageId();
         if (message.bot()) { log.info("[qq] ignore bot-self msg -> {}", openid); return; }
         if (openid.isBlank()) return;
+        if (!c2cAllowed(openid)) {
+            log.debug("[qq] c2c ignored (not in allowlist) user={}", openid);
+            return;
+        }
         QqAttachmentParser.Payload payload = message.attachments();
         // 结构化卡片（message_type=3）：平台渲染进 content 的文本里**没有跳转链接**，
         // 而 ark_data.fields.jump_url 里通常有——转发的 B站/小程序分享全靠它才谈得上"看内容"（2026-10-10 加）
@@ -740,6 +739,8 @@ public class QqChannel implements ChatChannel {
         // 模型只会看到一串乱码（实测它回了一句"这串乱码你自己刷得挺开心啊"）。这里统一转成 [表情]。
         // 2026-11-01：卡片改写成一句人话（原来平台那串 [卡片消息]…source_logo:… 模型读不懂，会接着上一轮话题编）
         String content = cleanInlineTags(card.isEmpty() ? message.content() : card.normalize(message.content()));
+        // 2026-12-15 入站语音：有平台转写就拼进内容；没转写就明确说听不到（不再当文档附件去失败）
+        content = (content + payload.voiceSection()).strip();
         java.util.List<String> images = card.withPreview(payload.images());
         if (!card.isEmpty()) {
             // 只记类型与字段名，不记正文：既要能判断"有没有 jump_url"，又不要把用户转发的内容写进日志
@@ -842,10 +843,24 @@ public class QqChannel implements ChatChannel {
         if (message.groupOpenid().isBlank() || message.memberOpenid().isBlank()) {
             return;
         }
+        if (!groupAllowed(message.groupOpenid())) {
+            log.debug("[qq] group ignored (not in allowlist) group={}", message.groupOpenid());
+            return;
+        }
         String speaker = groupSpeakerLabel(message);
-        if (groupHistoryStore != null && !message.content().isBlank()) {
+        QqAttachmentParser.Payload payload = message.attachments();
+        // 2026-12-15 群聊补齐：和私聊一样处理结构化卡片（转发 B站/小程序）、表情语义、语音转写
+        QqArkCard card = QqArkCard.fromEvent(data);
+        String content = cleanInlineTags(card.isEmpty() ? message.content() : card.normalize(message.content()));
+        content = (content + payload.voiceSection()).strip();
+        java.util.List<String> images = card.withPreview(payload.images());
+        if (!card.isEmpty()) {
+            log.info("[qq] ark card group={} msg={} type={} name={} fields={}", message.groupOpenid(),
+                    message.messageId(), card.arkType(), card.arkName(), card.fieldNames());
+        }
+        if (groupHistoryStore != null && !content.isBlank()) {
             groupHistoryStore.record(QqMessages.groupConversationId(message.groupOpenid()),
-                    message.messageId(), speaker, message.content(), message.bot());
+                    message.messageId(), speaker, content, message.bot());
         }
         boolean mentioned = atEvent || QqMessageMapper.addressedToSelf(data, selfOpenid, appId);
         boolean requireMention = agentSettingsService != null
@@ -856,7 +871,7 @@ public class QqChannel implements ChatChannel {
                     message.groupOpenid(), message.bot());
             return;
         }
-        handleGroupMessage(message, speaker);
+        handleGroupMessage(data, message, speaker, content, images, payload);
     }
 
     private static String groupSpeakerLabel(QqMessageMapper.GroupMessage message) {
@@ -865,25 +880,58 @@ public class QqChannel implements ChatChannel {
     }
 
     // Converts a group mention event while keeping the group conversation scope.
-    private void handleGroupMessage(QqMessageMapper.GroupMessage message, String speaker) {
+    private void handleGroupMessage(JsonNode data, QqMessageMapper.GroupMessage message, String speaker,
+                                    String content, java.util.List<String> images,
+                                    QqAttachmentParser.Payload payload) {
         String groupOpenid = message.groupOpenid();
         String memberOpenid = message.memberOpenid();
         String msgId = message.messageId();
-        String content = message.content();
         if (message.bot()) { log.info("[qq] ignore bot group msg -> group={}", groupOpenid); return; }
-        if (groupOpenid.isBlank() || memberOpenid.isBlank()) return;
-        QqAttachmentParser.Payload payload = message.attachments();
-        if (payload.empty() && content.isBlank()) { log.info("[qq] recv group (empty, no attachments) -> {}", groupOpenid); return; }
+        if (payload.empty() && images.isEmpty() && content.isBlank()) {
+            log.info("[qq] recv group (empty, no attachments) -> {}", groupOpenid);
+            return;
+        }
         String conversationId = QqMessages.groupConversationId(groupOpenid);
-        String memberContent = "【群成员 " + speaker + "】" + (content.isBlank() ? "[图片]" : content);
+        if (!allowInbound(conversationId, msgId)) {
+            return;
+        }
         rememberReplyWindow(conversationId, msgId);
-        InboundMessage inbound = payload.empty()
+        if (handleContinuationRequest(conversationId, content, msgId)) {
+            return;
+        }
+        pendingPages.remove(conversationId);
+        // 2026-12-15 群聊补齐：引用消息和私聊同一条链路（缓存 + 回查按群路径）
+        quoteCache.remember(conversationId, msgId, content, images, payload.attachments());
+        QqQuoteMessage quote = quoteCache.resolve(conversationId, data);
+        String memberContent = "【群成员 " + speaker + "】" + (content.isBlank() ? "[图片]" : content);
+        InboundMessage inbound = payload.empty() && images.isEmpty() && QqQuoteCache.isEmpty(quote)
                 ? InboundMessage.text(msgId, conversationId, memberContent, "qq", "qq", message.platformTime())
                 : InboundMessage.textWithQuote(msgId, conversationId, memberContent, "qq", "qq",
-                message.platformTime(), payload.images(), payload.attachments(), "", List.of(), List.of());
-        log.info("[qq] recv group={} member={} ({} chars, image x{}, file x{})", groupOpenid, memberOpenid,
-                content.length(), payload.images().size(), payload.attachments().size());
+                message.platformTime(), images, payload.attachments(),
+                quote.content(), quote.imageUrls(), quote.attachments());
+        log.info("[qq] recv group={} member={} ({} chars, image x{}, file x{}, voice x{}, quote={} chars)",
+                groupOpenid, memberOpenid, content.length(), images.size(), payload.attachments().size(),
+                payload.voiceCount(), quote.content().length());
         orchestrator.onInbound(inbound);
+    }
+
+    /** 私聊白名单（2026-12-15）：空 = 不限制；设置后台/环境变量可配 */
+    private boolean c2cAllowed(String openid) {
+        if (agentSettingsService == null) {
+            return true;
+        }
+        java.util.Set<String> allowed = agentSettingsService.allowedC2cOpenids();
+        return allowed.isEmpty() || allowed.contains(openid);
+    }
+
+    /** 群白名单（2026-12-15）：空 = 不限制；名单可写 group_openid 或 qq-group: 前缀形式 */
+    private boolean groupAllowed(String groupOpenid) {
+        if (agentSettingsService == null) {
+            return true;
+        }
+        java.util.Set<String> allowed = agentSettingsService.allowedGroupOpenids();
+        return allowed.isEmpty() || allowed.contains(groupOpenid)
+                || allowed.contains(QqMessages.groupConversationId(groupOpenid));
     }
 
     private void rememberReplyWindow(String conversationId, String messageId) {
@@ -1103,9 +1151,11 @@ public class QqChannel implements ChatChannel {
     public boolean sendMediaReplyFrom(String botId, String userId, String replyToMsgId, OutboundMedia media) {
         long started = System.nanoTime();
         boolean chunkedAttempt = false;
-        if (QqMessages.isGroup(userId) || media == null || media.localFile() == null || !Files.isRegularFile(media.localFile())) {
+        if (media == null || media.localFile() == null || !Files.isRegularFile(media.localFile())) {
             return false;
         }
+        boolean group = QqMessages.isGroup(userId);
+        String openid = QqMessages.targetOpenid(userId);
         try {
             long fileSize = Files.size(media.localFile());
             long outboundLimit = maxOutboundMediaBytes > 0 ? maxOutboundMediaBytes : 20 * 1024 * 1024L;
@@ -1115,10 +1165,18 @@ public class QqChannel implements ChatChannel {
                 return false;
             }
             ensureToken();
+            RestClient client = buildRestClient(apiBase);
             if (fileSize > outboundLimit && fileSize <= 200L * 1024 * 1024) {
                 chunkedAttempt = true;
-                chunkedMediaUploader.upload(buildRestClient(apiBase), accessToken, userId,
+                String response = chunkedMediaUploader.upload(client, accessToken, userId,
                         media.localFile(), media.fileName(), qqFileType(media.contentType()));
+                if (group) {
+                    String fileInfo = parseFileInfo(response);
+                    if (fileInfo.isBlank()) {
+                        throw new IllegalStateException("group chunked upload returned no file_info");
+                    }
+                    sendGroupMediaMessage(client, userId, replyToMsgId, fileInfo);
+                }
                 mediaSendSuccessCount.incrementAndGet();
                 mediaSendDurationMillis.addAndGet((System.nanoTime() - started) / 1_000_000L);
                 log.info("[qq] chunked media sent user={} file={} size={}", userId, media.fileName(), fileSize);
@@ -1133,13 +1191,21 @@ public class QqChannel implements ChatChannel {
             body.put("file_type", qqFileType(media.contentType()));
             body.put("file_data", Base64.getEncoder().encodeToString(Files.readAllBytes(media.localFile())));
             body.put("file_name", media.fileName());
-            body.put("srv_send_msg", true);
-            RestClient client = buildRestClient(apiBase);
-            client.post().uri("/v2/users/{openid}/files", userId)
+            // 2026-12-15 群聊补齐：群聊先上传拿 file_info（不直接发），再按被动回复发 msg_type=7
+            body.put("srv_send_msg", !group);
+            String uploadResp = client.post()
+                    .uri(group ? "/v2/groups/{openid}/files" : "/v2/users/{openid}/files", openid)
                     .header("Authorization", "QQBot " + accessToken)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body.toString())
                     .retrieve().body(String.class);
+            if (group) {
+                String fileInfo = parseFileInfo(uploadResp);
+                if (fileInfo.isBlank()) {
+                    throw new IllegalStateException("group media upload returned no file_info");
+                }
+                sendGroupMediaMessage(client, userId, replyToMsgId, fileInfo);
+            }
             log.info("[qq] uploaded local media user={} file={}", userId, media.fileName());
             mediaSendSuccessCount.incrementAndGet();
             return true;
@@ -1152,6 +1218,51 @@ public class QqChannel implements ChatChannel {
             return false;
         } finally {
             mediaSendDurationMillis.addAndGet((System.nanoTime() - started) / 1_000_000L);
+        }
+    }
+
+    /** 上传响应里的 file_info；没有就返回空串 */
+    private String parseFileInfo(String response) {
+        if (response == null || response.isBlank()) {
+            return "";
+        }
+        try {
+            return objectMapper.readTree(response).path("file_info").asText("");
+        } catch (Exception exception) {
+            return "";
+        }
+    }
+
+    /** 群聊媒体发送（msg_type=7，被动回复优先；被动被拒时退回主动） */
+    private void sendGroupMediaMessage(RestClient client, String conversationId, String replyToMsgId,
+                                       String fileInfo) {
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("msg_type", 7);
+        body.putObject("media").put("file_info", fileInfo);
+        boolean passive = replyToMsgId != null && !replyToMsgId.isBlank();
+        if (passive) {
+            body.put("msg_id", replyToMsgId);
+            body.put("msg_seq", messageSequence.next());
+        }
+        try {
+            client.post().uri(QqMessageSender.path(conversationId), QqMessages.targetOpenid(conversationId))
+                    .header("Authorization", "QQBot " + accessToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body.toString())
+                    .retrieve().body(String.class);
+        } catch (RuntimeException passiveFailure) {
+            if (!passive) {
+                throw passiveFailure;
+            }
+            log.info("[qq] media passive send rejected, retry proactive user={}", conversationId);
+            ObjectNode proactive = objectMapper.createObjectNode();
+            proactive.put("msg_type", 7);
+            proactive.putObject("media").put("file_info", fileInfo);
+            client.post().uri(QqMessageSender.path(conversationId), QqMessages.targetOpenid(conversationId))
+                    .header("Authorization", "QQBot " + accessToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(proactive.toString())
+                    .retrieve().body(String.class);
         }
     }
 
@@ -1173,8 +1284,7 @@ public class QqChannel implements ChatChannel {
                     turnReplyBudget.used(userId, replyToMsgId));
             return false;
         }
-        if (QqMessages.isGroup(userId) || userId == null || userId.isBlank()
-                || audioUrl == null || audioUrl.isBlank()) {
+        if (userId == null || userId.isBlank() || audioUrl == null || audioUrl.isBlank()) {
             return false;
         }
         try {
@@ -1184,7 +1294,9 @@ public class QqChannel implements ChatChannel {
             upload.put("file_type", 3);
             upload.put("url", audioUrl);
             upload.put("srv_send_msg", false);
-            String uploadBody = client.post().uri("/v2/users/{openid}/files", QqMessages.targetOpenid(userId))
+            String uploadBody = client.post()
+                    .uri(QqMessages.isGroup(userId) ? "/v2/groups/{openid}/files" : "/v2/users/{openid}/files",
+                            QqMessages.targetOpenid(userId))
                     .header("Authorization", "QQBot " + accessToken)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(upload.toString())

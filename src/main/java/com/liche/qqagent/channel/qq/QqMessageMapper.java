@@ -27,7 +27,7 @@ final class QqMessageMapper {
         String messageId = data.path("id").asText("");
         // 全量消息模式下 content 带 <@!{appId}> / <@member_openid> 这样的提及标记；
         // 剥掉 @ 自己的（别的成员的 @ 保留，那是语境）再给模型
-        String content = stripSelfMentions(data.path("content").asText(""), appId, selfOpenid);
+        String content = QqInlineTags.clean(stripSelfMentions(data.path("content").asText(""), appId, selfOpenid));
         boolean bot = data.path("author").path("bot").asBoolean(false)
                 || (selfOpenid != null && selfOpenid.equals(memberOpenid));
         return new GroupMessage(groupOpenid, memberOpenid, senderName, messageId, content, bot,

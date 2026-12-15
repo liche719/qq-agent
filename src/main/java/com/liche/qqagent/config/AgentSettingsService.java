@@ -37,6 +37,8 @@ public class AgentSettingsService {
     public static final String KEY_GROUP_AS_OWNER = "groupAsOwner";
     public static final String KEY_GROUP_HISTORY_LIMIT = "groupHistoryLimit";
     public static final String KEY_MESSAGE_HANDLING_MODE = "messageHandlingMode";
+    public static final String KEY_ALLOWED_C2C_OPENIDS = "allowedC2cOpenids";
+    public static final String KEY_ALLOWED_GROUP_OPENIDS = "allowedGroupOpenids";
 
     public static final String MODE_INTERRUPT = "interrupt";
     public static final String MODE_QUEUE = "queue";
@@ -46,7 +48,8 @@ public class AgentSettingsService {
 
     private static final Set<String> KNOWN_KEYS = Set.of(
             KEY_DIRECT_PROMPT, KEY_GROUP_PROMPT, KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER,
-            KEY_GROUP_HISTORY_LIMIT, KEY_MESSAGE_HANDLING_MODE);
+            KEY_GROUP_HISTORY_LIMIT, KEY_MESSAGE_HANDLING_MODE,
+            KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS);
 
     private final AgentSettingRepository repository;
     private final ZoneId zone;
@@ -56,6 +59,8 @@ public class AgentSettingsService {
     private final String defaultMessageHandlingMode;
     private final String defaultDirectPrompt;
     private final String defaultGroupPrompt;
+    private final String defaultAllowedC2cOpenids;
+    private final String defaultAllowedGroupOpenids;
 
     /** key → 覆盖值；只在启动时整表读一次，之后由 {@link #update} 维护 */
     private final Map<String, String> overrides = new ConcurrentHashMap<>();
@@ -67,7 +72,9 @@ public class AgentSettingsService {
                                 @Value("${qq.group-history-limit:10}") int defaultGroupHistoryLimit,
                                 @Value("${qq.message-handling-mode:interrupt}") String defaultMessageHandlingMode,
                                 @Value("${qq.direct-prompt:}") String defaultDirectPrompt,
-                                @Value("${qq.group-prompt:}") String defaultGroupPrompt) {
+                                @Value("${qq.group-prompt:}") String defaultGroupPrompt,
+                                @Value("${qq.allowed-c2c-openids:}") String defaultAllowedC2cOpenids,
+                                @Value("${qq.allowed-group-openids:}") String defaultAllowedGroupOpenids) {
         this.repository = repository;
         this.zone = parseZone(timeZone);
         this.defaultGroupRequireMention = defaultGroupRequireMention;
@@ -76,6 +83,8 @@ public class AgentSettingsService {
         this.defaultMessageHandlingMode = normalizeMode(defaultMessageHandlingMode, MODE_INTERRUPT);
         this.defaultDirectPrompt = defaultDirectPrompt == null ? "" : defaultDirectPrompt;
         this.defaultGroupPrompt = defaultGroupPrompt == null ? "" : defaultGroupPrompt;
+        this.defaultAllowedC2cOpenids = defaultAllowedC2cOpenids == null ? "" : defaultAllowedC2cOpenids;
+        this.defaultAllowedGroupOpenids = defaultAllowedGroupOpenids == null ? "" : defaultAllowedGroupOpenids;
         for (AgentSetting row : repository.findAll()) {
             if (row == null || row.getSettingKey() == null || row.getSettingValue() == null) {
                 continue;
@@ -118,6 +127,36 @@ public class AgentSettingsService {
         } catch (NumberFormatException exception) {
             return defaultGroupHistoryLimit;
         }
+    }
+
+    /** 私聊白名单（openid）；空集合 = 不限制 */
+    public java.util.Set<String> allowedC2cOpenids() {
+        return parseOpenidSet(text(KEY_ALLOWED_C2C_OPENIDS, defaultAllowedC2cOpenids), false);
+    }
+
+    /** 群白名单（group_openid，可带 qq-group: 前缀）；空集合 = 不限制 */
+    public java.util.Set<String> allowedGroupOpenids() {
+        return parseOpenidSet(text(KEY_ALLOWED_GROUP_OPENIDS, defaultAllowedGroupOpenids), true);
+    }
+
+    private static java.util.Set<String> parseOpenidSet(String raw, boolean stripGroupPrefix) {
+        if (raw == null || raw.isBlank()) {
+            return java.util.Set.of();
+        }
+        java.util.Set<String> result = new java.util.LinkedHashSet<>();
+        for (String part : raw.split("[\\s,，;；]+")) {
+            String value = part.trim();
+            if (value.isEmpty()) {
+                continue;
+            }
+            if (stripGroupPrefix && value.startsWith(com.liche.qqagent.channel.ConversationIds.QQ_GROUP_PREFIX)) {
+                value = value.substring(com.liche.qqagent.channel.ConversationIds.QQ_GROUP_PREFIX.length());
+            }
+            if (!value.isEmpty()) {
+                result.add(value);
+            }
+        }
+        return java.util.Set.copyOf(result);
     }
 
     /** {@link #MODE_QUEUE}（排队，等当前这轮跑完再处理）或 {@link #MODE_INTERRUPT}（插话，并入进行中的一轮） */
@@ -163,7 +202,8 @@ public class AgentSettingsService {
     public Map<String, Object> snapshot() {
         List<Map<String, Object>> items = new ArrayList<>();
         String[] keys = {KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER, KEY_GROUP_HISTORY_LIMIT,
-                KEY_MESSAGE_HANDLING_MODE, KEY_GROUP_PROMPT, KEY_DIRECT_PROMPT};
+                KEY_MESSAGE_HANDLING_MODE, KEY_GROUP_PROMPT, KEY_DIRECT_PROMPT,
+                KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS};
         for (String key : keys) {
             items.add(item(key));
         }
@@ -230,6 +270,22 @@ public class AgentSettingsService {
                 item.put("value", groupPrompt());
                 item.put("defaultValue", defaultGroupPrompt);
             }
+            case KEY_ALLOWED_C2C_OPENIDS -> {
+                item.put("label", "私聊白名单（openid）");
+                item.put("type", "textarea");
+                item.put("description", "留空=谁都能私聊；填了之后只有名单里的 QQ openid 能私聊（逗号/换行分隔）");
+                item.put("maxLength", MAX_PROMPT_CHARS);
+                item.put("value", text(KEY_ALLOWED_C2C_OPENIDS, defaultAllowedC2cOpenids));
+                item.put("defaultValue", defaultAllowedC2cOpenids);
+            }
+            case KEY_ALLOWED_GROUP_OPENIDS -> {
+                item.put("label", "群聊白名单（group_openid）");
+                item.put("type", "textarea");
+                item.put("description", "留空=任何群都能用；填了之后只有名单里的群会收到笨鱼的回复（逗号/换行分隔）");
+                item.put("maxLength", MAX_PROMPT_CHARS);
+                item.put("value", text(KEY_ALLOWED_GROUP_OPENIDS, defaultAllowedGroupOpenids));
+                item.put("defaultValue", defaultAllowedGroupOpenids);
+            }
             default -> {
                 item.put("label", "私聊补充提示词");
                 item.put("type", "textarea");
@@ -244,7 +300,8 @@ public class AgentSettingsService {
 
     private String normalizeForStorage(String key, Object value) {
         switch (key) {
-            case KEY_DIRECT_PROMPT, KEY_GROUP_PROMPT -> {
+            case KEY_DIRECT_PROMPT, KEY_GROUP_PROMPT,
+                    KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS -> {
                 return clipPrompt(String.valueOf(value));
             }
             case KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER -> {

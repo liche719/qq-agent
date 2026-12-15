@@ -433,6 +433,9 @@ qq:
   direct-prompt: ${QQ_DIRECT_PROMPT:}
   group-prompt: ${QQ_GROUP_PROMPT:}
   message-handling-mode: ${QQ_MESSAGE_HANDLING_MODE:interrupt}
+  # 2026-12-15 访问白名单（逗号/换行分隔；留空=不限制；设置后台可改）
+  allowed-c2c-openids: ${QQ_ALLOWED_C2C_OPENIDS:}
+  allowed-group-openids: ${QQ_ALLOWED_GROUP_OPENIDS:}
   api-connect-timeout-seconds: ${QQ_API_CONNECT_TIMEOUT_SECONDS:5}
   api-read-timeout-seconds: ${QQ_API_READ_TIMEOUT_SECONDS:15}
   websocket-connect-timeout-seconds: ${QQ_WEBSOCKET_CONNECT_TIMEOUT_SECONDS:10}

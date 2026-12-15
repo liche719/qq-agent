@@ -94,8 +94,12 @@ final class QqQuoteCache {
         }
         try {
             RestClient client = gateway.restClient();
+            // 2026-12-15 群聊补齐：引用回查按会话类型走群/私聊路径（userId 可能是 qq-group:xxx）
+            String template = QqMessages.isGroup(userId)
+                    ? "/v2/groups/{openid}/messages/{messageId}"
+                    : "/v2/users/{openid}/messages/{messageId}";
             String response = client.get()
-                    .uri("/v2/users/{openid}/messages/{messageId}", userId, embedded.messageId())
+                    .uri(template, QqMessages.targetOpenid(userId), embedded.messageId())
                     .header("Authorization", "QQBot " + gateway.accessToken())
                     .retrieve().body(String.class);
             QqQuoteMessage fetched = QqQuoteMessage.fromLookup(

@@ -38,21 +38,28 @@ final class QqChunkedMediaUploader {
                 .build();
     }
 
-    String upload(RestClient api, String token, String userId, Path file, String fileName, int fileType) throws Exception {
+    /**
+     * 分片上传（2026-12-15 支持群聊）：conversationId 可能是私聊 openid 或 qq-group:&lt;openid&gt;。
+     * 群聊上传后不让平台直接发（srv_send_msg=false），返回响应给调用方按被动回复发 msg_type=7。
+     */
+    String upload(RestClient api, String token, String conversationId, Path file, String fileName, int fileType) throws Exception {
         try {
-            return uploadInternal(api, token, userId, file, fileName, fileType);
+            return uploadInternal(api, token, conversationId, file, fileName, fileType);
         } catch (Exception exception) {
             errorReporter.accept(exception);
             throw exception;
         }
     }
 
-    private String uploadInternal(RestClient api, String token, String userId, Path file, String fileName, int fileType) throws Exception {
+    private String uploadInternal(RestClient api, String token, String conversationId, Path file, String fileName, int fileType) throws Exception {
+        boolean group = QqMessages.isGroup(conversationId);
+        String openid = QqMessages.targetOpenid(conversationId);
+        String root = group ? "/v2/groups/{userId}" : "/v2/users/{userId}";
         long fileSize = Files.size(file);
         String md5 = digestFile(file, "MD5", Long.MAX_VALUE);
         String sha1 = digestFile(file, "SHA-1", Long.MAX_VALUE);
         String md5_10m = digestFile(file, "MD5", 10_002_432L);
-        String prepare = api.post().uri("/v2/users/{userId}/upload_prepare", userId)
+        String prepare = api.post().uri(root + "/upload_prepare", openid)
                 .header("Authorization", "QQBot " + token)
                 .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
                 .body(objectMapper.writeValueAsString(java.util.Map.of(
@@ -70,7 +77,7 @@ final class QqChunkedMediaUploader {
             int length = (int) Math.min(blockSize, fileSize - offset);
             byte[] chunk = readChunk(file, offset, length);
             uploadChunkWithRetry(part.path("presigned_url").asText(), chunk, index);
-            api.post().uri("/v2/users/{userId}/upload_part_finish", userId)
+            api.post().uri(root + "/upload_part_finish", openid)
                     .header("Authorization", "QQBot " + token)
                     .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
                     .body(objectMapper.writeValueAsString(java.util.Map.of(
@@ -78,12 +85,12 @@ final class QqChunkedMediaUploader {
                             "block_size", String.valueOf(length), "md5", digest(chunk, "MD5"))))
                     .retrieve().toBodilessEntity();
         }
-        String merged = api.post().uri("/v2/users/{userId}/files", userId)
+        String merged = api.post().uri(root + "/files", openid)
                 .header("Authorization", "QQBot " + token)
                 .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
                 .body(objectMapper.writeValueAsString(java.util.Map.of(
                         "file_type", fileType, "file_name", fileName,
-                        "upload_id", uploadId, "srv_send_msg", true)))
+                        "upload_id", uploadId, "srv_send_msg", !group)))
                 .retrieve().body(String.class);
         return merged == null ? "" : merged;
     }
