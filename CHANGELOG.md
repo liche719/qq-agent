@@ -13,6 +13,20 @@
 
 ## 2026-12-15
 
+### 群聊补齐 + 入站语音 + 访问白名单 + 表情语义
+- **群聊补齐**：群消息复用私聊入站链路——Ark 卡片（转发 B站/小程序）、引用消息缓存与回查
+  （群路径 `/v2/groups/{openid}/messages/{id}`）、入站限流、表情清洗、语音转写、「继续」分页；
+  群聊可发媒体/语音（上传 `/v2/groups/{openid}/files` + `msg_type=7` 被动回复；分片上传支持群聊）
+- **入站语音**：`QqAttachmentParser` 读取 `asr_refer_text` 拼进消息；没转写就明确标“听不到”，
+  不再把音频当文档附件去读失败
+- **白名单**：设置后台新增 `allowedC2cOpenids` / `allowedGroupOpenids`（默认空=不限制；逗号/换行分隔；
+  `qq-group:` 前缀可省略）；通道层拦截，未授权静默忽略
+- **表情语义**：新增 `QqInlineTags`——`<faceType=...,ext=base64>` 解出 `text` → `【表情: 流泪】`，
+  老格式 faceId → emoji，未知 → `[表情]`，连续重复合并；群聊同样清洗
+- 测试：`QqInlineTagsTest` 8、`QqAttachmentParserTest` 扩展、`AgentSettingsServiceTest` 8；
+  全量 507 通过（2 skipped）。
+- **提交** `a7127ae`
+
 ### 删除陪练（面试陪练）整块功能
 - 删除代码：`CoachPresets` / `PracticeHandler` / `InterviewTool` / `interview/` 包
   （InterviewBank / InterviewRound / Repository / InterviewService）
