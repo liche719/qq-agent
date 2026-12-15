@@ -153,6 +153,44 @@ class GroupChatGovernorTest {
     }
 
     @Test
+    void proactiveTopicNeedsActiveUserQuotaAndChance() {
+        AgentSettingsService settings = fixedQuota(settings(), 10);
+        when(settings.groupProactiveChatEnabled()).thenReturn(true);
+        when(settings.groupProactiveQuietMinutes()).thenReturn(12);
+        when(settings.groupProactiveChancePercent()).thenReturn(100);
+        when(settings.groupProactiveMinIntervalMinutes()).thenReturn(30);
+        when(settings.groupBotChatHumanWindowMinutes()).thenReturn(30);
+        GroupChatGovernor governor = new GroupChatGovernor(settings);
+        assertFalse(governor.tryAcquireProactive(CONV).allowed(), "你还没出现过 → 不自己开话题");
+
+        governor.recordHumanMessage(CONV);
+        assertTrue(governor.tryAcquireProactive(CONV).allowed(), "你活跃 + 额度 + 随机命中 → 开话题");
+        assertEquals(1, governor.quotaStatus(CONV).used(), "开话题消耗 1 条自主额度");
+        assertFalse(governor.tryAcquireProactive(CONV).allowed(), "最小间隔 30 分钟内不再开");
+
+        when(settings.groupProactiveMinIntervalMinutes()).thenReturn(5);
+        when(settings.groupProactiveChancePercent()).thenReturn(0);
+        assertFalse(governor.tryAcquireProactive(CONV).allowed(), "概率 0 → 不开");
+
+        when(settings.groupProactiveChancePercent()).thenReturn(100);
+        when(settings.groupProactiveChatEnabled()).thenReturn(false);
+        assertFalse(governor.tryAcquireProactive(CONV).allowed(), "开关关掉 → 不开");
+    }
+
+    @Test
+    void proactiveTopicStopsWhenUserInactiveOrQuotaGone() {
+        AgentSettingsService settings = fixedQuota(settings(), 1);
+        when(settings.groupProactiveChatEnabled()).thenReturn(true);
+        when(settings.groupProactiveChancePercent()).thenReturn(100);
+        when(settings.groupProactiveMinIntervalMinutes()).thenReturn(5);
+        when(settings.groupBotChatHumanWindowMinutes()).thenReturn(0);
+        GroupChatGovernor governor = new GroupChatGovernor(settings);
+        governor.recordHumanMessage(CONV);
+        assertTrue(governor.tryAcquireProactive(CONV).allowed());
+        assertFalse(governor.tryAcquireProactive(CONV).allowed(), "额度 1 用完 → 不开");
+    }
+
+    @Test
     void privateChimeConsumesAutonomousQuota() {
         AgentSettingsService settings = fixedQuota(settings(), 1);
         GroupChatGovernor governor = new GroupChatGovernor(settings);

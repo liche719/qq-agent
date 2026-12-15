@@ -159,6 +159,39 @@ const FIELD_CATALOG = {
     default: 30,
     description: '你私聊小汐后，小汐随机到群里跟姐姐说一嘴刚聊了什么（把私聊原话截一段，称呼用「对用户的称呼」；消耗当小时自主额度）；默认 30%，0 = 关闭。'
   },
+  groupProactiveChatEnabled: {
+    label: '你安静时让她们自己聊两句',
+    type: 'boolean',
+    default: true,
+    description: '开启后：群里安静够久、你最近还活跃、当小时自主额度有剩时，小汐会按概率先喊姐姐开个话题（起手句是代码模板，姐姐的回应和小汐的接话由 LLM 生成）；你离线/很久没动静就不触发（不烧额度）。'
+  },
+  groupProactiveQuietMinutes: {
+    label: '群里安静多少分钟后才开话题',
+    type: 'number',
+    min: 3,
+    max: 120,
+    unit: '分钟',
+    default: 12,
+    description: '最后一条群消息之后安静这么久才可能自己聊；你一发消息就重新计时；默认 12 分钟。'
+  },
+  groupProactiveChancePercent: {
+    label: '自己开话题的概率（%/分钟）',
+    type: 'number',
+    min: 0,
+    max: 100,
+    unit: '%',
+    default: 30,
+    description: '每 60 秒检查一次，命中才开话题；默认 30（约 2~3 分钟内开一次）；0 = 关闭。'
+  },
+  groupProactiveMinIntervalMinutes: {
+    label: '两次自己开话题的最小间隔',
+    type: 'number',
+    min: 5,
+    max: 240,
+    unit: '分钟',
+    default: 30,
+    description: '避免没完没了自己聊；默认 30 分钟（配合活跃窗口 30 分钟，一次活跃期基本最多一次）。'
+  },
   groupBotChatHumanWindowMinutes: {
     label: '机主最近多少分钟在群里说过话才允许互聊',
     type: 'number',
@@ -309,7 +342,11 @@ const GROUPS = [
           'groupBotChatCooldownSeconds',
           'groupBotChatHumanWindowMinutes',
           'groupBotChatChancePercent',
-          'groupPrivateChimePercent'
+          'groupPrivateChimePercent',
+          'groupProactiveChatEnabled',
+          'groupProactiveQuietMinutes',
+          'groupProactiveChancePercent',
+          'groupProactiveMinIntervalMinutes'
         ]
       }
     ]

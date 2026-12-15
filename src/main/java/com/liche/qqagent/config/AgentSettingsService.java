@@ -54,6 +54,14 @@ public class AgentSettingsService {
     public static final String KEY_GROUP_PRIVATE_CHIME = "groupPrivateChimePercent";
     /** 顺口叫姐姐/妹妹的概率（%）：每轮随机提示词注入；直接写称呼，不用 @ */
     public static final String KEY_GROUP_SISTER_CALL_CHANCE = "groupSisterCallChancePercent";
+    /** 你安静时，小汐会不会自己找姐姐开话题（模板由代码挑；知夏的回应走名字命中/LLM） */
+    public static final String KEY_GROUP_PROACTIVE_ENABLED = "groupProactiveChatEnabled";
+    /** 群里安静多少分钟后才可能自己开话题 */
+    public static final String KEY_GROUP_PROACTIVE_QUIET_MINUTES = "groupProactiveQuietMinutes";
+    /** 每 60 秒检查一次时开话题的概率（%），默认 30；0 = 关闭 */
+    public static final String KEY_GROUP_PROACTIVE_CHANCE = "groupProactiveChancePercent";
+    /** 两次自己开话题的最小间隔（分钟），默认 30 */
+    public static final String KEY_GROUP_PROACTIVE_MIN_INTERVAL = "groupProactiveMinIntervalMinutes";
 
     public static final String MODE_INTERRUPT = "interrupt";
     public static final String MODE_QUEUE = "queue";
@@ -75,6 +83,10 @@ public class AgentSettingsService {
     private static final int DEFAULT_GROUP_REPLY_DELAY_MAX = 10;
     private static final int DEFAULT_GROUP_PRIVATE_CHIME = 30;
     private static final int DEFAULT_GROUP_SISTER_CALL_CHANCE = 40;
+    private static final boolean DEFAULT_GROUP_PROACTIVE_ENABLED = true;
+    private static final int DEFAULT_GROUP_PROACTIVE_QUIET_MINUTES = 12;
+    private static final int DEFAULT_GROUP_PROACTIVE_CHANCE = 30;
+    private static final int DEFAULT_GROUP_PROACTIVE_MIN_INTERVAL = 30;
     private static final String DEFAULT_OWNER_TITLE = "哥哥";
 
     private static final Set<String> KNOWN_KEYS = Set.of(
@@ -86,7 +98,9 @@ public class AgentSettingsService {
             KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE,
             KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX,
             KEY_GROUP_REPLY_DELAY_MIN, KEY_GROUP_REPLY_DELAY_MAX,
-            KEY_OWNER_TITLE, KEY_GROUP_PRIVATE_CHIME, KEY_GROUP_SISTER_CALL_CHANCE);
+            KEY_OWNER_TITLE, KEY_GROUP_PRIVATE_CHIME, KEY_GROUP_SISTER_CALL_CHANCE,
+            KEY_GROUP_PROACTIVE_ENABLED, KEY_GROUP_PROACTIVE_QUIET_MINUTES,
+            KEY_GROUP_PROACTIVE_CHANCE, KEY_GROUP_PROACTIVE_MIN_INTERVAL);
 
     private final AgentSettingRepository repository;
     private final ZoneId zone;
@@ -258,6 +272,26 @@ public class AgentSettingsService {
         return intValue(KEY_GROUP_BOT_CHANCE, DEFAULT_GROUP_BOT_CHANCE, 0, 100);
     }
 
+    /** 你安静时，小汐会不会自己找姐姐开话题（默认开） */
+    public boolean groupProactiveChatEnabled() {
+        return bool(KEY_GROUP_PROACTIVE_ENABLED, DEFAULT_GROUP_PROACTIVE_ENABLED);
+    }
+
+    /** 群里安静多少分钟后才可能自己开话题（默认 12 分钟） */
+    public int groupProactiveQuietMinutes() {
+        return intValue(KEY_GROUP_PROACTIVE_QUIET_MINUTES, DEFAULT_GROUP_PROACTIVE_QUIET_MINUTES, 3, 120);
+    }
+
+    /** 每分钟检查一次时开话题的概率（%）；默认 30，0 = 关闭 */
+    public int groupProactiveChancePercent() {
+        return intValue(KEY_GROUP_PROACTIVE_CHANCE, DEFAULT_GROUP_PROACTIVE_CHANCE, 0, 100);
+    }
+
+    /** 两次自己开话题的最小间隔（分钟）；默认 30 */
+    public int groupProactiveMinIntervalMinutes() {
+        return intValue(KEY_GROUP_PROACTIVE_MIN_INTERVAL, DEFAULT_GROUP_PROACTIVE_MIN_INTERVAL, 5, 240);
+    }
+
     private static Set<String> parseOpenidSet(String raw, boolean stripGroupPrefix) {
         if (raw == null || raw.isBlank()) {
             return Set.of();
@@ -326,7 +360,9 @@ public class AgentSettingsService {
                 KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS,
                 KEY_GROUP_REPLY_BOTS, KEY_GROUP_BOT_COOLDOWN,
                 KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE,
-                KEY_GROUP_PRIVATE_CHIME, KEY_GROUP_SISTER_CALL_CHANCE};
+                KEY_GROUP_PRIVATE_CHIME, KEY_GROUP_SISTER_CALL_CHANCE,
+                KEY_GROUP_PROACTIVE_ENABLED, KEY_GROUP_PROACTIVE_QUIET_MINUTES,
+                KEY_GROUP_PROACTIVE_CHANCE, KEY_GROUP_PROACTIVE_MIN_INTERVAL};
         for (String key : keys) {
             items.add(item(key));
         }
@@ -516,6 +552,40 @@ public class AgentSettingsService {
                 item.put("value", groupSisterCallChancePercent());
                 item.put("defaultValue", DEFAULT_GROUP_SISTER_CALL_CHANCE);
             }
+            case KEY_GROUP_PROACTIVE_ENABLED -> {
+                item.put("label", "你安静时让她们自己聊两句");
+                item.put("type", "boolean");
+                item.put("description", "开启后：群里安静够久、你最近还活跃、当小时自主额度有剩时，小汐会按概率先喊姐姐开个话题（模板由代码挑，姐姐的回应走名字命中/LLM）；默认开");
+                item.put("value", groupProactiveChatEnabled());
+                item.put("defaultValue", DEFAULT_GROUP_PROACTIVE_ENABLED);
+            }
+            case KEY_GROUP_PROACTIVE_QUIET_MINUTES -> {
+                item.put("label", "群里安静多少分钟后才开话题（分钟）");
+                item.put("type", "number");
+                item.put("description", "最后一条群消息之后安静这么久才可能自己聊；你一发消息就重新计时；默认 12");
+                item.put("min", 3);
+                item.put("max", 120);
+                item.put("value", groupProactiveQuietMinutes());
+                item.put("defaultValue", DEFAULT_GROUP_PROACTIVE_QUIET_MINUTES);
+            }
+            case KEY_GROUP_PROACTIVE_CHANCE -> {
+                item.put("label", "自己开话题的概率（%/分钟）");
+                item.put("type", "number");
+                item.put("description", "每 60 秒检查一次，命中才开话题；默认 30（约 2~3 分钟内开一次）；0 = 关闭");
+                item.put("min", 0);
+                item.put("max", 100);
+                item.put("value", groupProactiveChancePercent());
+                item.put("defaultValue", DEFAULT_GROUP_PROACTIVE_CHANCE);
+            }
+            case KEY_GROUP_PROACTIVE_MIN_INTERVAL -> {
+                item.put("label", "两次自己开话题的最小间隔（分钟）");
+                item.put("type", "number");
+                item.put("description", "避免没完没了自己聊；默认 30 分钟（配合活跃窗口 30 分钟，基本一次活跃期最多一次）");
+                item.put("min", 5);
+                item.put("max", 240);
+                item.put("value", groupProactiveMinIntervalMinutes());
+                item.put("defaultValue", DEFAULT_GROUP_PROACTIVE_MIN_INTERVAL);
+            }
             case KEY_GROUP_PRIVATE_CHIME -> {
                 item.put("label", "私聊后去群里冒泡的概率（%）");
                 item.put("type", "number");
@@ -566,6 +636,7 @@ public class AgentSettingsService {
                 return clipText(String.valueOf(value), MAX_OPENID_TEXT_CHARS, "白名单");
             }
             case KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER, KEY_GROUP_REPLY_BOTS,
+                    KEY_GROUP_PROACTIVE_ENABLED,
                     KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED -> {
                 if (value instanceof String text && text.isBlank()) {
                     return null;
@@ -581,7 +652,9 @@ public class AgentSettingsService {
             case KEY_GROUP_BOT_COOLDOWN, KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE,
                     KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_SISTER_CALL_CHANCE,
                     KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX,
-                    KEY_GROUP_REPLY_DELAY_MIN, KEY_GROUP_REPLY_DELAY_MAX, KEY_GROUP_PRIVATE_CHIME -> {
+                    KEY_GROUP_REPLY_DELAY_MIN, KEY_GROUP_REPLY_DELAY_MAX, KEY_GROUP_PRIVATE_CHIME,
+                    KEY_GROUP_PROACTIVE_QUIET_MINUTES, KEY_GROUP_PROACTIVE_CHANCE,
+                    KEY_GROUP_PROACTIVE_MIN_INTERVAL -> {
                 if (value instanceof String text && text.isBlank()) {
                     return null;
                 }
@@ -596,6 +669,8 @@ public class AgentSettingsService {
                     case KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX -> { min = 0; max = 20; }
                     case KEY_GROUP_REPLY_DELAY_MIN -> { min = 0; max = 30; }
                     case KEY_GROUP_REPLY_DELAY_MAX -> { min = 0; max = 60; }
+                    case KEY_GROUP_PROACTIVE_QUIET_MINUTES -> { min = 3; max = 120; }
+                    case KEY_GROUP_PROACTIVE_MIN_INTERVAL -> { min = 5; max = 240; }
                     default -> { min = 0; max = 100; }
                 }
                 return String.valueOf(Math.max(min, Math.min(max, parsed)));

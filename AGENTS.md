@@ -203,6 +203,7 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
   - **自主发言额度（各自独立）**：整点小时随机 0~10 条（`groupHourlyQuotaMin/Max`；知夏对应 `groupPacing.hourlyQuota*`）；用于回对方的话、私聊后去群里冒泡。回机器人另有 45s 冷却 + 30min 机主活跃窗口 + 未点名 50% 概率。
   - **小汐黏姐姐**：每轮按 40% 概率注入「可以顺口叫姐姐」提示（直接写「姐姐」，不用 @）；哥哥提到姐姐（排除「我姐姐」）时必提示。
   - **私聊后 30% 去群里"告状"**：把哥哥私聊原话截 36 字引给姐姐看（群里只有哥哥+俩机器人，用户确认可；小汐称「姐姐～哥哥刚私聊我」，知夏称「小汐～你哥刚私聊我」）；消耗当小时自主额度；群聊回合不触发。
+  - **你安静时自己开话题（v6）**：每 60s 检查；群里最后一条消息安静 ≥12min、你 30min 内活跃过（群/私聊任一 bot）、小汐自主额度有剩、距上次开话题 ≥30min、随机命中 30%/分钟 → 小汐用**代码模板**先喊姐姐（白天 10 句/深夜 6 句；消耗 1 条额度、写群历史、按主动消息发）；知夏靠名字命中（「姐姐」）由 LLM 回应，受在线窗口/额度/45s 互聊冷却约束（冷却对"被点名"也生效，防互刷）。设置：`groupProactiveChatEnabled/QuietMinutes/ChancePercent/MinIntervalMinutes`。
   - **出站清洗**：统一去掉模型偶尔写出的 `<qqbot-at-user .../>` / `<@...>`（QQ 不渲染会漏成文本）；小汐 `localizeGroupMentions`、知夏 `group-pacing.sanitizeOutboundText`。
   - **知夏侧节奏 = 本地插件补丁** `deploy/dsh-qqbot-patch/`（`groupPacing` 中间件；配置在 `cordis.patch.yml` 的 `im-qqbot.config.groupPacing`）。**改插件 JS 后要重启 DSH**（ESM 缓存）；插件升级后重跑 `apply.py`。知夏 `requireMention=false`（收全量消息，靠中间件控频，不靠 @）。
   - **提示词位置**：小汐 = 设置项 `persona`（人设=私聊提示词）+ `groupPrompt`（群聊补充）；知夏 = `cordis.patch.yml` 的 `groupPrompt` / `directPrompt`。人设：知夏成熟稳重、偶尔不稳重、宠妹妹；小汐天真软糯、黏姐姐、嘴硬觉得自己不傻、对熟人有点小腹黑。

@@ -56,6 +56,7 @@ public class GroupChatGovernor {
         long lastHumanAt;
         long lastHumanReplyAt;
         long lastBotReplyAt;
+        long lastProactiveAt;
         String hourKey;
         int hourQuota;
         int hourUsed;
@@ -186,6 +187,49 @@ public class GroupChatGovernor {
             return Decision.deny("本小时自主额度用完了（" + state.hourUsed + "/" + state.hourQuota + "）");
         }
         state.hourUsed++;
+        return Decision.allow();
+    }
+
+    /**
+     * 你安静时自己开话题（小汐先找姐姐）：以"你最近还在活跃窗口内"为前提（离线/很久没动静不烧额度），
+     * 距上次自己开话题 ≥ {@code groupProactiveMinIntervalMinutes}，本小时自主额度有剩，并且这次随机命中
+     * {@code groupProactiveChancePercent}（每 60 秒检查一次）。允许时消耗 1 条自主额度并记 lastProactiveAt。
+     * "群里安静了多久"由 QqChannel 按最后一条群消息时间判断。
+     */
+    public synchronized Decision tryAcquireProactive(String conversationId) {
+        if (conversationId == null || conversationId.isBlank() || settings == null) {
+            return Decision.deny("缺会话/设置");
+        }
+        if (!settings.groupProactiveChatEnabled()) {
+            return Decision.deny("未开启自己开话题");
+        }
+        long now = System.currentTimeMillis();
+        State state = state(conversationId, now);
+        int activeWindow = settings.groupBotChatHumanWindowMinutes();
+        if (activeWindow > 0) {
+            if (state.lastHumanAt <= 0) {
+                return Decision.deny("你还没出现过，不自己开话题");
+            }
+            long idleMinutes = (now - state.lastHumanAt) / 60_000L;
+            if (idleMinutes > activeWindow) {
+                return Decision.deny("你已经 " + idleMinutes + " 分钟没动静（超出活跃窗口），不自己开话题");
+            }
+        }
+        int minInterval = settings.groupProactiveMinIntervalMinutes();
+        if (minInterval > 0 && state.lastProactiveAt > 0
+                && now - state.lastProactiveAt < minInterval * 60_000L) {
+            return Decision.deny("离上次自己开话题还不到 " + minInterval + " 分钟");
+        }
+        if (state.hourUsed >= state.hourQuota) {
+            return Decision.deny("本小时自主额度用完了（" + state.hourUsed + "/" + state.hourQuota + "）");
+        }
+        int chance = settings.groupProactiveChancePercent();
+        if (chance <= 0 || random.nextInt(100) >= chance) {
+            return Decision.deny("这次随机没想聊（" + chance + "%）");
+        }
+        state.lastProactiveAt = now;
+        state.hourUsed++;
+        log.info("[群聊闸门] 允许自己开话题 conv={} 本小时自主={}/{}", conversationId, state.hourUsed, state.hourQuota);
         return Decision.allow();
     }
 

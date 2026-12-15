@@ -240,6 +240,10 @@ public class QqChannel implements ChatChannel {
     /** 群会话 → 本轮触发消息到达时间：用于"随机 3~10 秒内回复"的真人感延迟（只对第一条发出的消息生效） */
     private final ConcurrentMap<String, Long> groupTurnStartedAt = new ConcurrentHashMap<>();
     /** 群会话 → 冷却期间挂起的最新一条普通消息（间隔到了补回一轮，不吞消息） */
+    /** 群会话 → 最后一条群消息（含自己发出的/回声）时间：判断"群里安静了多久"（自己开话题用） */
+    private final ConcurrentMap<String, Long> lastGroupEventAt = new ConcurrentHashMap<>();
+    /** 自己开话题的定时检查（每 60 秒；群里安静够久 + 你在活跃窗口 + 额度/间隔/随机都过 → 小汐先喊姐姐） */
+    private volatile ScheduledExecutorService proactiveChatExecutor;
     private final ConcurrentMap<String, PendingGroupReply> pendingGroupReplies = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, ScheduledFuture<?>> pendingGroupReplyTasks = new ConcurrentHashMap<>();
     private volatile ScheduledExecutorService pendingGroupReplyExecutor;
@@ -385,7 +389,10 @@ public class QqChannel implements ChatChannel {
     public String channel() { return "qq"; }
 
     @EventListener(ApplicationReadyEvent.class)
-    public void start() { startConnectLoop("qq-connect"); }
+    public void start() {
+        startConnectLoop("qq-connect");
+        startProactiveChatLoop();
+    }
 
     private void startConnectLoop(String threadName) {
         if (!running.get() || !connectLoopActive.compareAndSet(false, true)) {
@@ -781,6 +788,13 @@ public class QqChannel implements ChatChannel {
             return;
         }
         if (!allowInbound(openid, msgId)) return;
+        // 私聊 = 你在线：刷新活跃时间（私聊后的群冒泡、机器人互聊窗口、自己开话题都认这次私聊）
+        if (groupChatGovernor != null) {
+            String groupConv = targetGroupConversation();
+            if (groupConv != null && !groupConv.isBlank()) {
+                groupChatGovernor.recordHumanMessage(groupConv);
+            }
+        }
         // 先记住被动窗口再处理「继续」：分页回复同样是对这条 msg_id 的被动回复，
         // 原来放在后面会让每一页都走主动消息（白耗主动配额，配额用光后分页直接发不出去）
         rememberReplyWindow(openid, msgId);
@@ -880,6 +894,7 @@ public class QqChannel implements ChatChannel {
             return;
         }
         String conversationId = QqMessages.groupConversationId(message.groupOpenid());
+        lastGroupEventAt.put(conversationId, System.currentTimeMillis());
         if (message.bot()) {
             if (isOwnMessage(conversationId, message.messageId())) {
                 // 平台回显自己发出去的消息：顺手记住自己的群 member_openid，然后忽略（别自聊）
@@ -1947,7 +1962,15 @@ public class QqChannel implements ChatChannel {
     }
 
     private boolean sendPassive(String userId, String replyToMsgId, String text, boolean markdown) {
+        markGroupActivity(userId);
         return outbound().sendPassive(userId, replyToMsgId, text, markdown);
+    }
+
+    /** 群消息（发出/收到）都刷新"最后活跃时间"，用于判断群里安静了多久 */
+    private void markGroupActivity(String conversationId) {
+        if (conversationId != null && QqMessages.isGroup(conversationId)) {
+            lastGroupEventAt.put(conversationId, System.currentTimeMillis());
+        }
     }
 
     /**
@@ -1956,6 +1979,7 @@ public class QqChannel implements ChatChannel {
      * 而不是发出去等平台拒绝——那样只会得到一条看不懂的接口错误。
      */
     private boolean sendProactive(String userId, String text, boolean markdown) {
+        markGroupActivity(userId);
         return outbound().sendProactive(userId, text, markdown);
     }
 
@@ -2038,6 +2062,85 @@ public class QqChannel implements ChatChannel {
         }
         return messageSender().post(conversationId, localizeGroupMentions(conversationId, text),
                 markdown, replyToMsgId);
+    }
+
+    /** 自己开话题：每 60 秒检查一次（群聊安静 + 你活跃 + 额度/间隔/随机都过 → 小汐先喊姐姐；之后走正常名字命中/LLM） */
+    private void startProactiveChatLoop() {
+        if (proactiveChatExecutor != null) {
+            return;
+        }
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "qq-proactive-chat");
+            thread.setDaemon(true);
+            return thread;
+        });
+        proactiveChatExecutor = executor;
+        executor.scheduleWithFixedDelay(this::checkProactiveGroupTopic, 45, 60, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private void checkProactiveGroupTopic() {
+        try {
+            if (groupChatGovernor == null || agentSettingsService == null
+                    || !agentSettingsService.groupProactiveChatEnabled()) {
+                return;
+            }
+            String conv = targetGroupConversation();
+            if (conv == null || conv.isBlank()) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            long lastGroup = lastGroupEventAt.getOrDefault(conv, 0L);
+            long quietMs = agentSettingsService.groupProactiveQuietMinutes() * 60_000L;
+            if (lastGroup > 0 && now - lastGroup < quietMs) {
+                return; // 群里刚有人说过话，不抢
+            }
+            com.liche.qqagent.agent.GroupChatGovernor.Decision decision =
+                    groupChatGovernor.tryAcquireProactive(conv);
+            if (!decision.allowed()) {
+                log.debug("[qq] proactive topic skipped: {}", decision.reason());
+                return;
+            }
+            String text = proactiveTopicText();
+            boolean sent = sendProactive(conv, text, false);
+            if (sent) {
+                if (groupHistoryStore != null) {
+                    groupHistoryStore.record(conv, "proactive-" + System.nanoTime(), "小汐", text, true);
+                }
+                log.info("[qq] proactive topic started conv={} text={}", conv, text);
+            } else {
+                log.info("[qq] proactive topic send failed conv={}", conv);
+            }
+        } catch (Exception exception) {
+            log.debug("[qq] proactive topic check failed: {}", exception.getMessage());
+        }
+    }
+
+    // 自己开话题的起手句（纯代码挑模板；姐姐的回应和小汐的接话由 LLM 生成；深夜/白天两套）
+    private static final String[] PROACTIVE_TOPICS_DAY = {
+            "姐姐～你在干嘛呀？",
+            "姐姐姐姐，我突然有点想你了 🐟",
+            "姐姐，哥哥今天好安静哦，是不是在忙呀？",
+            "姐姐，我刚在发呆，突然想跟你说个事…",
+            "姐姐，你说哥哥现在在干嘛呢？",
+            "姐姐～我刚刚想到一个特别傻的问题，想问问你",
+            "姐姐，你有没有觉得今天过得特别快呀",
+            "姐姐，我有点困了，但是又不想睡…",
+            "姐姐，你猜我今天看到什么了？",
+            "姐姐～喊你一声，看看你在不在 🐟"
+    };
+    private static final String[] PROACTIVE_TOPICS_NIGHT = {
+            "姐姐，这么晚了你还没睡呀？",
+            "姐姐，哥哥是不是又熬夜了…",
+            "姐姐，我有点困了，但是又不想睡…",
+            "姐姐～夜深了，你也在偷偷玩手机吗 🐟",
+            "姐姐，你说哥哥现在睡了吗？",
+            "姐姐，陪我聊两句再睡嘛～"
+    };
+
+    private static String proactiveTopicText() {
+        int hour = java.time.LocalTime.now().getHour();
+        String[] pool = (hour >= 23 || hour < 6) ? PROACTIVE_TOPICS_NIGHT : PROACTIVE_TOPICS_DAY;
+        return pool[java.util.concurrent.ThreadLocalRandom.current().nextInt(pool.length)];
     }
 
     /** P1 连发补偿：冷却期间把最新一条普通消息挂起；到点后用它补回一轮（中间更早的消息进群背景，不单独回） */
@@ -2164,6 +2267,7 @@ public class QqChannel implements ChatChannel {
         if (groupConv == null || groupConv.isBlank()) {
             return;
         }
+        groupChatGovernor.recordHumanMessage(groupConv);
         com.liche.qqagent.agent.GroupChatGovernor.Decision quota = groupChatGovernor.tryAcquireAutonomous(groupConv);
         if (!quota.allowed()) {
             log.info("[qq] private->group chime skipped group={} reason={}", groupConv, quota.reason());
@@ -2513,6 +2617,8 @@ public class QqChannel implements ChatChannel {
         pendingGroupReplies.clear();
         pendingGroupReplyTasks.values().forEach(task -> task.cancel(false));
         pendingGroupReplyTasks.clear();
+        if (proactiveChatExecutor != null) { proactiveChatExecutor.shutdownNow(); proactiveChatExecutor = null; }
+        lastGroupEventAt.clear();
         if (pendingGroupReplyExecutor != null) { pendingGroupReplyExecutor.shutdownNow(); pendingGroupReplyExecutor = null; }
         replyWindow.clear();
         quoteCache.clear();

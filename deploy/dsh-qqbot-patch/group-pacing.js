@@ -245,11 +245,16 @@ export function groupPacing(config) {
                 return;
             }
             const now = Date.now();
-            // 私聊：只记录哥哥原话（给"私聊后去群里告状"用），不做节奏限制
+            // 私聊：记录哥哥原话（给"私聊后去群里告状"用）；私聊=你在线，刷新群活跃时间
             if (msg.kind === 'c2c') {
                 const openid = msg.senderId ?? msg.author?.id;
                 if (openid && !isBotMessage(msg)) {
                     lastPrivateTexts.set(String(openid), { text: msg.content ?? '', at: now });
+                    const g = options.groupOpenid
+                        || (Array.isArray(config?.access?.groupAllow) ? config.access.groupAllow[0] : '');
+                    if (g) {
+                        stateFor(g, options).lastHumanAt = now;
+                    }
                 }
                 passed = true;
                 await next();
@@ -334,12 +339,13 @@ export function groupPacing(config) {
                 return;
             }
             const aliasHit = zhixiaNamed(content);
+            // 互聊冷却对"被点名"也生效：两个机器人之间最多 45s 一条，防止没完没了秒回
+            const botCooldown = options.botCooldownSeconds;
+            if (botCooldown > 0 && state.lastBotReplyAt > 0 && now - state.lastBotReplyAt < botCooldown * 1000) {
+                ctx.stop?.('group-pacing:bot-cooldown');
+                return;
+            }
             if (!aliasHit) {
-                const botCooldown = options.botCooldownSeconds;
-                if (botCooldown > 0 && state.lastBotReplyAt > 0 && now - state.lastBotReplyAt < botCooldown * 1000) {
-                    ctx.stop?.('group-pacing:bot-cooldown');
-                    return;
-                }
                 const chance = options.botChancePercent;
                 if (chance <= 0 || Math.random() * 100 >= chance) {
                     ctx.stop?.('group-pacing:chance');
