@@ -13,6 +13,23 @@
 
 ## 2026-12-15
 
+### 自主模块 `self/` 审计（第一轮）+ 补测
+- 修 `SelfWorkspaceService.delete("")` / `delete("/")` 会删掉工作区根目录（空工作区时整目录被删）→ 根目录不可删；
+  修 `StancePromoter.stats()` 排序在 `at` 为空时 NPE（改成 nullsLast）。
+- 新增 4 个测试类共 19 条（`self/` 此前 0 测试）：`FsrsTest` 5、`SelfOffPeakTest` 2、
+  `SelfWorkspaceServiceTest` 6（越界、符号链接、根目录、大小上限；符号链接在 Windows 跳过）、
+  `StancePromoterTest` 6（提升/修订/旧反例不翻烧饼/空时间）。
+- 审计范围：SelfTurnRunner / SelfActivityJob / SelfReflectionJob / SelfSpeakService / SelfQuestStore /
+  SelfWorkspaceService / StancePromoter；未发现其他明显 bug。
+- 验证：全量 474 用例通过（2 skipped）。
+- **提交** `fe7c901`
+
+### AGENTS.md 刷新过期信息
+- 最后更新 2026-12-15；工具 68 个/23 类（渐进式默认 35 个）；系统提示词 5 组约 2500 字符；
+  思考档位按生产实际（dialog_first/dialog=minimal、extract=low）；主线 DeepSeek 官方 deepseek-flash；
+  文档表指向 memory-architecture / memory-audit；补记 12-15 两次修复。体积 35,068 字节（约 55% of 64KB）。
+- **提交** `1c559bd`
+
 ### 工具线程丢失本轮状态：sayToUser 一直失败、语音排后丢失、画图额度失效
 - **根因**：工具在 `toolTimeoutPool`/`tool-parallel` 线程里执行，`TurnProgress` 等 ThreadLocal 在工具线程上是空的。
   `sayToUser` 每次都返回 FAILED「现在不是对话中」（生产 11:07:17 / 11:07:49 日志）。
