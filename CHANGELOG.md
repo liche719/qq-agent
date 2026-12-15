@@ -53,7 +53,7 @@
   `<qqbot-at-user id="..."/>` 文本漏进群）；小汐 `localizeGroupMentions` 同做清洗
 - 称呼：`ownerTitle` 仅作小汐对用户的称呼（默认哥哥）；知夏提示词按「你/他」；知夏私聊告状模板称「你哥」
   （`groupPacing.ownerTitle: 你哥`）；设置页说明同步
-- 测试：新增 `GroupNamesTest`；全量 `PENDING`；前端 build 通过
+- 测试：新增 `GroupNamesTest`；全量 615 通过（2 skipped）；提交 `060eda2`；前端 build 通过
 - 后续：情绪/生气状态（轻量 mood）仍待做；知夏插件 fork/上游化
 
 ### 群聊 v4.1：称呼「哥哥」+ P0 保底算法 + P1 连发补偿 + 知夏 65% 哈希加入
