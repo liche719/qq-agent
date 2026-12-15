@@ -185,4 +185,26 @@ class AgentSettingsServiceTest {
         settings.update(body);
         assertEquals(java.util.Set.of("DEFAULT-USER"), settings.allowedC2cOpenids(), "null=恢复默认");
     }
+
+    @Test
+    void blankNonTextValueResetsToDefault() {
+        AgentSettingRepository repository = mock(AgentSettingRepository.class);
+        when(repository.findAll()).thenReturn(List.of());
+        when(repository.save(any(AgentSetting.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        AgentSettingsService settings = service(repository);
+        settings.update(Map.of("groupRequireMention", "false", "groupHistoryLimit", 3,
+                "messageHandlingMode", "queue"));
+        assertFalse(settings.groupRequireMention());
+        assertEquals(3, settings.groupHistoryLimit());
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("groupRequireMention", "");
+        body.put("groupHistoryLimit", "");
+        body.put("messageHandlingMode", "");
+        settings.update(body);
+
+        assertTrue(settings.groupRequireMention(), "开关留空=恢复默认");
+        assertEquals(10, settings.groupHistoryLimit(), "数字留空=恢复默认");
+        assertEquals("interrupt", settings.messageHandlingMode(), "下拉留空=恢复默认");
+    }
 }

@@ -187,6 +187,12 @@ public class AgentSettingsService {
                     continue;
                 }
                 String stored = normalizeForStorage(key, value);
+                if (stored == null) {
+                    // 非文本项留空 = 恢复默认（表单的下拉/数字清空时发来空串）
+                    repository.deleteById(key);
+                    overrides.remove(key);
+                    continue;
+                }
                 AgentSetting row = new AgentSetting();
                 row.setSettingKey(key);
                 row.setSettingValue(stored);
@@ -305,12 +311,21 @@ public class AgentSettingsService {
                 return clipPrompt(String.valueOf(value));
             }
             case KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER -> {
+                if (value instanceof String text && text.isBlank()) {
+                    return null;
+                }
                 return String.valueOf(parseBoolean(value));
             }
             case KEY_GROUP_HISTORY_LIMIT -> {
+                if (value instanceof String text && text.isBlank()) {
+                    return null;
+                }
                 return String.valueOf(clampHistoryLimit(parseInt(value)));
             }
             case KEY_MESSAGE_HANDLING_MODE -> {
+                if (value instanceof String text && text.isBlank()) {
+                    return null;
+                }
                 String mode = normalizeMode(String.valueOf(value), null);
                 if (mode == null) {
                     throw new IllegalArgumentException("消息处理方式只能是 queue（排队）或 interrupt（插话）");

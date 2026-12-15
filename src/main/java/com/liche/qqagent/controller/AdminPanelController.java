@@ -48,6 +48,7 @@ public class AdminPanelController {
         tabs.add(core("scheduled", "定时任务"));
         tabs.add(selfTab());
         tabs.add(memoryTab());
+        tabs.add(settingsTab());
         tabs.add(core("users", "用户与记忆"));
         tabs.add(core("tools", "工具"));
         tabs.add(core("logs", "日志"));
@@ -244,6 +245,54 @@ public class AdminPanelController {
     }
 
     /** 「记忆」页的操作：让用户在面板上主动整理一次（其余仍是只读） */
+    /** 「设置」页签（2026-12-15）：运行时设置 + 记忆周报按钮，全部由后端描述驱动、改完立刻生效 */
+    private Map<String, Object> settingsTab() {
+        Map<String, Object> tab = new LinkedHashMap<>();
+        tab.put("key", "settings");
+        tab.put("label", "设置");
+        tab.put("kind", "descriptor");
+        tab.put("sections", List.of(
+                form("群聊设置", "/api/admin/settings", "/api/admin/settings", "保存群聊设置",
+                        "改完立刻生效，不用重启。群聊补充提示词只在群里追加到人设后面。",
+                        List.of(
+                                field("groupRequireMention", "群聊仅回复 @ 机器人的消息（开/关）", "select", null,
+                                        List.of(option("true", "开"), option("false", "关"))),
+                                field("groupAsOwner", "群聊沿用主人设与记忆（开/关）", "select", null,
+                                        List.of(option("true", "开"), option("false", "关"))),
+                                field("groupHistoryLimit", "群聊历史上下文条数（0~50，0=不带）", "number", "10", null),
+                                field("groupPrompt", "群聊补充提示词", "textarea",
+                                        "例如：群里还有一个姐姐机器人，不是每条消息都在跟你说话", null))),
+                form("消息处理方式", "/api/admin/settings", "/api/admin/settings", "保存消息处理方式",
+                        "插话：进行中的新消息立即并入当前任务；排队：当前任务结束后再处理新消息。",
+                        List.of(field("messageHandlingMode", "新消息的处理方式", "select", null,
+                                List.of(option("interrupt", "插话"), option("queue", "排队"))))),
+                form("私聊设置", "/api/admin/settings", "/api/admin/settings", "保存私聊设置",
+                        "私聊补充提示词只在私聊里追加到人设后面。",
+                        List.of(field("directPrompt", "私聊补充提示词", "textarea", null, null))),
+                form("访问白名单", "/api/admin/settings", "/api/admin/settings", "保存白名单",
+                        "留空=不限制；多个 openid 用逗号或换行分隔。白名单在消息进入 Agent 前拦截。",
+                        List.of(
+                                field("allowedC2cOpenids", "私聊白名单（QQ openid）", "textarea",
+                                        "留空=谁都能私聊", null),
+                                field("allowedGroupOpenids", "群聊白名单（group_openid）", "textarea",
+                                        "留空=任何群都能用", null))),
+                settingsActions()));
+        return tab;
+    }
+
+    private Map<String, Object> settingsActions() {
+        Map<String, Object> section = new LinkedHashMap<>();
+        section.put("kind", "actions");
+        section.put("title", "记忆周报");
+        section.put("actions", List.of(
+                action("生成一期周报（只预览，不发送）", "/api/admin/memory/weekly/generate?useLlm=true&publish=false",
+                        null, null),
+                action("应用最近一期周报的建议", "/api/admin/memory/weekly/apply",
+                        "会按最近一期周报里的整理建议合并重复经历、把建议的 TASK 晋升为长期画像，确定应用？",
+                        null)));
+        return section;
+    }
+
     private Map<String, Object> memoryActions() {
         Map<String, Object> section = new LinkedHashMap<>();
         section.put("kind", "actions");
