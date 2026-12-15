@@ -13,6 +13,28 @@
 
 ## 2026-12-15
 
+### 群聊动态节奏（不靠 @）+ 修复思考模式 reasoning_content 400
+- **取消"必须 @ 才回"**：笨鱼默认 `groupRequireMention=false`——群里人类正常说话就按节奏接话，不用 @；被 @ 点名直接放行
+- **动态节奏**（`GroupChatGovernor` 重做，按在线状态与发言频率调节）：
+  - `groupReplyCooldownSeconds`（默认 6 秒）：两次接话最小间隔，@ 点名可突破
+  - `groupMaxRepliesPerMinute`（默认 6 条）：每分钟最多回几条（人类+机器人合计）
+  - 在线窗口 30 分钟：机主超窗没在群里说话 → 机器人互聊自动静默；机主一发消息就刷新
+  - 回机器人：开关 + 冷却 45s + 机主上次说话后最多连回 2 次 + 每日 24 次 + 未点名概率 50%
+  - 叫姐姐：`sisterInviteCooldownSeconds`（默认 90 秒）+ 在线窗口；一次回复最多真叫一次，
+    超限时把 `@姐姐` 降级成纯文字「姐姐」（不触发她）
+- **姐妹分工**：笨鱼是群里主接话的人；姐姐保持 `requireMention=true`（只改插件配置），由笨鱼在
+  机主叫「姐姐」/问姐姐/提到你们俩时用 `@姐姐`（官方 `<qqbot-at-user>` 提及）把话递给她；
+  机主 @ 姐姐 时笨鱼不抢答；@ 识别改用实测 `mentions[].is_you`（保留排除法兜底）
+- **提示词更新**：笨鱼群聊规则（自然接话、把话递给姐姐、不连叫、不抢答）；姐姐 `groupPrompt`
+  （被妹妹叫到时回、不追着说、不抢日常聊天）
+- **修复思考模式 400**：`OpenAiCompatStreamingChatModel` 捕获 `reasoning_content` 挂到
+  `AiMessage.thinking()`，`OpenAiRequestFactory` 回传 `reasoning_content`——修掉多轮/工具轮
+  HTTP 400（20:36 群里复现："The reasoning_content in the thinking mode must be passed back"）
+- **前端设置页**：群聊行为新增「两次回复最小间隔 / 每分钟最多回复几条」；机器人互聊新增
+  「两次叫姐姐最小间隔」；更新说明文案
+- 测试：后端全量 610 通过（2 skipped；新增 reasoning 序列化 4 条 + 群聊节奏 10 条）；前端 build 通过
+- **提交** `PENDING`
+
 ### 群聊 @ 与互聊识别补强（配合姐姐 requireMention=true）
 - 笨鱼识别「另一个机器人 @ 自己」：姐姐的 message 是模型文本，通常写「笨鱼/@笨鱼」而不是 QQ 标记；
   现在 bot 消息正文含「笨鱼」即算点名（仍受互聊闸门冷却/连回/每日/活跃窗口限制），并识别群 `mentions[].member_openid`
