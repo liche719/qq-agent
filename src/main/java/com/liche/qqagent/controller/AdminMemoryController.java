@@ -48,6 +48,8 @@ public class AdminMemoryController {
     private final com.liche.qqagent.memory.MemoryService memoryService;
     /** 事实层体检与修复（2026-12-15） */
     private final com.liche.qqagent.memory.MemoryFactMaintenanceService factMaintenance;
+    /** 画像/经历/任务三层体检与修复（2026-12-15） */
+    private final com.liche.qqagent.memory.MemoryLayerMaintenanceService layerMaintenance;
 
     public AdminMemoryController(MemoryExtractionRunRepository runs,
                                  MemoryChangeLogRepository changeLogs,
@@ -56,7 +58,8 @@ public class AdminMemoryController {
                                  AlertProperties alertProperties,
                                  com.liche.qqagent.agent.MemoryLoader memoryLoader,
                                  com.liche.qqagent.memory.MemoryService memoryService,
-                                 com.liche.qqagent.memory.MemoryFactMaintenanceService factMaintenance) {
+                                 com.liche.qqagent.memory.MemoryFactMaintenanceService factMaintenance,
+                                 com.liche.qqagent.memory.MemoryLayerMaintenanceService layerMaintenance) {
         this.runs = runs;
         this.changeLogs = changeLogs;
         this.factService = factService;
@@ -65,6 +68,7 @@ public class AdminMemoryController {
         this.memoryLoader = memoryLoader;
         this.memoryService = memoryService;
         this.factMaintenance = factMaintenance;
+        this.layerMaintenance = layerMaintenance;
     }
 
     /**
@@ -335,6 +339,29 @@ public class AdminMemoryController {
         result.put("merge", factMaintenance.mergeDuplicateSubjects(apply));
         result.put("expireValidTo", factMaintenance.expireByValidTo(apply));
         result.put("expireTimeBound", factMaintenance.expireTimeBound(apply));
+        return result;
+    }
+
+    /**
+     * 画像/经历/任务三层只读体检（2026-12-15）：缺有效期的 TASK、长期没动的 TASK、
+     * 过期未清理、EXPERIENCE 近似重复组。
+     */
+    @GetMapping("/layers/audit")
+    public Map<String, Object> layerAudit() {
+        return layerMaintenance.audit();
+    }
+
+    /**
+     * 三层修复（默认 **dry-run**）：补 TASK 有效期、长期未动 TASK 标 EXPIRED、
+     * EXPERIENCE 近似重复合并。传 {@code apply=true} 才写库；不物理删除。
+     */
+    @PostMapping("/layers/repair")
+    public Map<String, Object> layerRepair(@RequestParam(value = "apply", defaultValue = "false") boolean apply) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("apply", apply);
+        result.put("backfillTaskValidity", layerMaintenance.backfillTaskValidity(apply));
+        result.put("expireStaleTasks", layerMaintenance.expireStaleTasks(apply));
+        result.put("dedupeExperiences", layerMaintenance.dedupeExperiences(apply));
         return result;
     }
 
