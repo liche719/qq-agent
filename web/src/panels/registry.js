@@ -17,6 +17,7 @@ import ScheduledPanel from './ScheduledPanel.vue'
 import UsersPanel from './UsersPanel.vue'
 import LogsPanel from './LogsPanel.vue'
 import ToolsPanel from './ToolsPanel.vue'
+import SettingsPanel from './SettingsPanel.vue'
 
 export const CORE_PANELS = {
   overview: OverviewPanel,
@@ -28,7 +29,8 @@ export const CORE_PANELS = {
   scheduled: ScheduledPanel,
   users: UsersPanel,
   logs: LogsPanel,
-  tools: ToolsPanel
+  tools: ToolsPanel,
+  settings: SettingsPanel
 }
 
 /** 清单接口挂掉时用的中文页签名（也是后端漏给 label 时的兜底） */
@@ -42,7 +44,8 @@ export const CORE_TAB_LABELS = {
   scheduled: '定时任务',
   users: '用户与记忆',
   logs: '日志',
-  tools: '工具'
+  tools: '工具',
+  settings: '设置'
 }
 
 /** 兜底页签清单，顺序与 CORE_TAB_LABELS 一致 */
