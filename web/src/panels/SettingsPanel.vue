@@ -27,7 +27,7 @@ const FIELD_CATALOG = {
     type: 'text',
     maxLength: 12,
     default: '哥哥',
-    description: '小汐对你的称呼（默认「哥哥」）；知夏和你是同龄好朋友、不叫哥哥（她的提示词里按「你/他」称呼，跟小汐提你时说「你哥」）；提示词/私聊告状/随机提示里都用它。',
+    description: '小汐对你的称呼（默认「哥哥」）；知夏和你是同龄好朋友、不叫哥哥（她的提示词里按「你/他」称呼，跟小汐提你时说「你哥」）；提示词/随机提示里都用它。',
     placeholder: '例如：哥哥 / 主人 / yolo'
   },
   persona: {
@@ -61,7 +61,7 @@ const FIELD_CATALOG = {
     max: 120,
     unit: '秒',
     default: 6,
-    description: '小汐两次接话至少隔几秒（被 @ 或叫名字可突破）；默认 6 秒。间隔内来的普通消息不会丢，会挂起并在间隔到了之后用最新这条补回一轮。'
+    description: '不丢消息：只是把发送时间往后排（每条消息都会先交给 LLM 判断）；默认 6 秒；0 = 不限。'
   },
   groupHourlyQuotaMin: {
     label: '自主发言额度·最少（每小时）',
@@ -127,19 +127,19 @@ const FIELD_CATALOG = {
     description: '插话：进行中的新消息立即并入当前任务；排队：等当前这轮结束后再处理新消息。'
   },
   groupReplyBots: {
-    label: '允许接另一个机器人的话',
+    label: '允许她们互相接话（机器人消息也交给 LLM）',
     type: 'boolean',
-    default: false,
-    description: '开启后笨鱼偶尔会接姐姐机器人的话；受下方冷却时间、连回次数、每日上限与机主活跃窗口约束，防止两个机器人无限互刷。'
+    default: true,
+    description: '开启后姐姐发来的每条消息也都交给小汐的 LLM，由她决定回不回（[不回] 也行）；关掉后机器人消息不再交给 LLM；默认开。'
   },
   groupBotChatCooldownSeconds: {
-    label: '两次回机器人最小间隔',
+    label: '回姐姐时的最小发送间隔',
     type: 'number',
     min: 0,
     max: 600,
     unit: '秒',
     default: 45,
-    description: '小汐两次回姐姐的话之间至少隔多少秒（它们彼此回话的冷却）；0 = 不限制。避免两个机器人你一句我一句秒回刷屏。'
+    description: '不丢消息：只是把回姐姐的发送时间往后排（消息仍会先给 LLM 看）；默认 45 秒，避免俩人没完没了秒回。'
   },
   groupSisterCallChancePercent: {
     label: '顺口叫姐姐的概率',
@@ -149,15 +149,6 @@ const FIELD_CATALOG = {
     unit: '%',
     default: 40,
     description: '每轮群聊回复随机提示小汐「这轮可以顺口叫上姐姐」（直接写「姐姐」，不用 @）；姐姐也能收到你的消息；默认 40%。'
-  },
-  groupPrivateChimePercent: {
-    label: '私聊后去群里冒泡的概率',
-    type: 'number',
-    min: 0,
-    max: 100,
-    unit: '%',
-    default: 30,
-    description: '你私聊小汐后，小汐随机到群里跟姐姐说一嘴刚聊了什么（把私聊原话截一段，称呼用「对用户的称呼」；消耗当小时自主额度）；默认 30%，0 = 关闭。'
   },
   groupProactiveChatEnabled: {
     label: '你安静时让她们自己聊两句',
@@ -193,22 +184,13 @@ const FIELD_CATALOG = {
     description: '避免没完没了自己聊；默认 30 分钟（配合活跃窗口 30 分钟，一次活跃期基本最多一次）。'
   },
   groupBotChatHumanWindowMinutes: {
-    label: '机主最近多少分钟在群里说过话才允许互聊',
+    label: '在线/活跃窗口（分钟）',
     type: 'number',
     min: 0,
     max: 1440,
     unit: '分钟',
     default: 30,
-    description: '机主最近这么多分钟在群里说过话才允许机器人互聊；超时自动停；0 = 不限。防止机主离线后两个机器人空耗。'
-  },
-  groupBotChatChancePercent: {
-    label: '没被点名时接话概率',
-    type: 'number',
-    min: 0,
-    max: 100,
-    unit: '%',
-    default: 50,
-    description: '没被点名时主动接机器人话的概率；0 = 只在被 @ 或叫到时才回；100 = 每次都接。'
+    description: '你最近这么多分钟出现过（群里或私聊）才算在线：用于「你安静时自己开话题」和告诉她们你在不在线；0 = 不限；默认 30 分钟。'
   },
   replySplitEnabled: {
     label: '多气泡回复',
@@ -299,9 +281,9 @@ const GROUPS = [
     key: 'group',
     title: '群聊行为',
     icon: ICON_PATHS.chat,
-    hint: '群聊里什么时候回、回得多快、带多少上下文、新消息怎么处理。不用 @：两人都能收到你说话。小汐是保底——普通消息一律会回；知夏按消息哈希约 65% 加入（35% "高冷/在忙"，由她的插件 groupPacing.joinPercent 控制）。提到名字（含同音/错字/妹妹/姐姐等）时两人都会出来：真叫就正常回，只是提到就由 LLM 判断、偷偷冒个泡。',
+    hint: '群聊里什么时候回、回得多快、带多少上下文、新消息怎么处理。不用 @：两人都能收到每条消息、都交给 LLM 判断回不回（不想回就只输出 [不回]），没有代码概率拦消息；提到名字（含同音/错字/妹妹/姐姐等）时真叫就正常回、只是提到就偷偷冒个泡；@ 或叫名字必回。',
     blocks: [
-      { type: 'subhead', title: '回你的节奏', hint: '@ 或叫名字（「小汐」「知夏」/「姐姐」）必回；普通消息小汐保底总回；间隔内连发不丢消息，挂起后补回' },
+      { type: 'subhead', title: '发送节奏（不丢消息，只推迟发送）', hint: '间隔/延迟只影响"什么时候发"；回不回由 LLM 决定' },
       {
         type: 'fields',
         layout: 'cols-2',
@@ -331,18 +313,16 @@ const GROUPS = [
     key: 'sister',
     title: '机器人互聊（姐姐）',
     icon: ICON_PATHS.bot,
-    hint: '小汐和知夏（姐姐）是平等的两个机器人：都能收到你发的群消息、各算各的每小时额度。小汐黏姐姐、知夏宠妹妹——小汐会顺口叫姐姐，姐姐回她的话也占小汐的自主额度。',
+    hint: '小汐和知夏（姐姐）是平等机会：两人都能收到每条消息、都交给 LLM 判断回不回（[不回] 也行）。小汐黏姐姐、知夏宠妹妹——小汐会顺口叫姐姐；姐姐发来的每条消息也都给小汐的 LLM 看；互聊只影响发送间隔与自主额度提示，不再用概率/冷却拦消息。',
     blocks: [
       { type: 'fields', layout: 'cols-2', keys: ['groupReplyBots', 'groupSisterCallChancePercent'] },
-      { type: 'subhead', title: '互聊与私聊冒泡', hint: '控制小汐回姐姐的话、以及私聊后去群里跟姐姐"告状"的节奏' },
+      { type: 'subhead', title: '回姐姐 & 你安静时自己开话题', hint: '互聊只影响发送间隔/额度提示；开话题是你安静十几分钟后她们自己聊两句' },
       {
         type: 'fields',
         layout: 'bot-num',
         keys: [
           'groupBotChatCooldownSeconds',
           'groupBotChatHumanWindowMinutes',
-          'groupBotChatChancePercent',
-          'groupPrivateChimePercent',
           'groupProactiveChatEnabled',
           'groupProactiveQuietMinutes',
           'groupProactiveChancePercent',

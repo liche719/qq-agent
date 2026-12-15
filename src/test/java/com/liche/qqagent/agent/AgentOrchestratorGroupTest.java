@@ -297,4 +297,55 @@ class AgentOrchestratorGroupTest {
             batchScheduler.shutdownNow();
         }
     }
+
+    @Test
+    void groupTurnCanChooseNotToReplyWithSilentMarker() {
+        ScheduledExecutorService batchScheduler = Executors.newSingleThreadScheduledExecutor();
+        PerUserExecutors perUserExecutors = new PerUserExecutors(1, 10, 1);
+        try {
+            MessageIdempotency idempotency = mock(MessageIdempotency.class);
+            UserService userService = mock(UserService.class);
+            CommandRegistry commands = mock(CommandRegistry.class);
+            ContextStore contextStore = mock(ContextStore.class);
+            MemoryLoader memoryLoader = mock(MemoryLoader.class);
+            AgentLoop agentLoop = mock(AgentLoop.class);
+            MemoryExtractionScheduler extractionScheduler = mock(MemoryExtractionScheduler.class);
+            ChatChannel channel = mock(ChatChannel.class);
+            MediaToolContextService mediaContext = mock(MediaToolContextService.class);
+            ConversationMemoryService conversationMemory = mock(ConversationMemoryService.class);
+
+            String groupContent = "【群成员 M1】你们先聊";
+            when(idempotency.tryAcquire(GROUP, "message-silent")).thenReturn(true);
+            when(channel.channel()).thenReturn("qq");
+            when(userService.get(OWNER)).thenReturn(new UserProfile(OWNER, "笨鱼人设"));
+            when(commands.tryHandle(groupContent, OWNER)).thenReturn(Optional.empty());
+            when(memoryLoader.load(OWNER, groupContent))
+                    .thenReturn(new MemoryLoader.LoadedMemory("（核心记忆）", "（工作记忆）"));
+            when(contextStore.getRecent(GROUP)).thenReturn(List.of());
+            when(mediaContext.promptSection()).thenReturn("");
+            when(agentLoop.chat(eq(OWNER), eq("qq"), eq("qq"), eq("笨鱼人设"), anyString(), anyString(),
+                    anyList(), anyString(), anyList(), anyList(), any())).thenReturn("[不回]");
+
+            AgentOrchestrator orchestrator = new AgentOrchestrator(idempotency, userService, perUserExecutors,
+                    commands, contextStore, memoryLoader, agentLoop,
+                    new InboundMessageBatcher(batchScheduler, 0), extractionScheduler,
+                    new ToolStatusService(List.of(channel)), mock(DocumentExtractionService.class), mediaContext,
+                    new ConversationTraceLogger(false, 100), List.of(channel), conversationMemory);
+            orchestrator.setGroupIdentityResolver(new GroupIdentityResolver(alerts(OWNER), true));
+
+            orchestrator.onInbound(InboundMessage.text("message-silent", GROUP, groupContent, "qq", "qq"));
+
+            verify(agentLoop, timeout(2_000)).chat(eq(OWNER), eq("qq"), eq("qq"), eq("笨鱼人设"),
+                    anyString(), anyString(), anyList(), anyString(), anyList(), anyList(), any());
+            verify(channel, never()).sendTextReplyFrom(eq("qq"), eq(GROUP), eq("message-silent"), anyString());
+            // 用户消息仍进上下文；[不回] 不写助手记忆
+            verify(contextStore).push(eq(GROUP), eq("user"), anyString(), anyList());
+            verify(contextStore, never()).push(eq(GROUP), eq("assistant"), anyString(), anyList());
+            verify(conversationMemory).record(eq(GROUP), eq("user"), anyString(), anyString(), anyList(), any());
+            verify(conversationMemory, never()).record(eq(GROUP), eq("assistant"), anyString(), anyString(), anyList(), any());
+        } finally {
+            perUserExecutors.shutdown();
+            batchScheduler.shutdownNow();
+        }
+    }
 }

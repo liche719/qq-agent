@@ -176,6 +176,87 @@ public class AgentOrchestrator {
         return sb.toString();
     }
 
+    /**
+     * 两边互通（2026-12-16 v7）：小汐以前看不到"另一边"在聊什么——现在在群聊时自动带上最近的私聊几句，
+     * 在私聊时自动带上最近的群聊（都只作背景、不是这轮新消息）；再配合 readChatHistory / sendChatMessage
+     * 两个工具，她就能像知夏一样联通两边。只对机主自己的群（群聊借用机主身份）生效。
+     */
+    private String withCrossSideBackground(String userId, String content) {
+        if (groupHistoryStore == null || conversationMemoryService == null || groupIdentityResolver == null
+                || agentSettingsService == null) {
+            return content;
+        }
+        try {
+            if (ConversationIds.isQqGroup(userId)) {
+                String owner = identityFor(userId);
+                if (owner == null || owner.isBlank() || owner.equals(userId) || !groupIdentityResolver.isOwner(owner)) {
+                    return content;
+                }
+                List<ContextTurn> turns = conversationMemoryService.recentForContext(owner, 8, 1200);
+                if (turns == null || turns.isEmpty()) {
+                    return content;
+                }
+                StringBuilder sb = new StringBuilder("【另一边：你和哥哥的私聊最近几句（只作背景，不是这轮的新消息）】\n");
+                int lines = 0;
+                for (ContextTurn turn : turns) {
+                    if (turn == null || turn.text() == null || turn.text().isBlank()) {
+                        continue;
+                    }
+                    String role = turn.role() == null ? "" : turn.role().toLowerCase();
+                    String who = "assistant".equals(role) ? "小汐" : "user".equals(role) ? "哥哥" : null;
+                    if (who == null) {
+                        continue;
+                    }
+                    sb.append(who).append("：").append(clipLine(turn.text(), 180)).append('\n');
+                    lines++;
+                }
+                if (lines == 0) {
+                    return content;
+                }
+                return sb.append("\n").append(content).toString();
+            }
+            if (!groupIdentityResolver.isOwner(userId)) {
+                return content;
+            }
+            String groupConv = targetGroupConversationId();
+            if (groupConv == null || groupConv.isBlank()) {
+                return content;
+            }
+            List<GroupHistoryStore.Line> groupLines = groupHistoryStore.recent(groupConv, 12);
+            if (groupLines == null || groupLines.isEmpty()) {
+                return content;
+            }
+            StringBuilder sb = new StringBuilder("【另一边：群里最近的对话（只作背景，不是这轮的新消息）】\n");
+            for (GroupHistoryStore.Line line : groupLines) {
+                if (line == null || line.content() == null || line.content().isBlank()) {
+                    continue;
+                }
+                String who = line.bot() ? line.speaker() : "哥哥";
+                sb.append(who).append("：").append(clipLine(line.content(), 180)).append('\n');
+            }
+            return sb.append("\n").append(content).toString();
+        } catch (RuntimeException exception) {
+            log.debug("跨边背景注入失败（忽略，不影响本轮）：{}", exception.getMessage());
+            return content;
+        }
+    }
+
+    /** 当前目标群会话（群白名单第一个；没配白名单时用 QqChannel 最近活跃的群） */
+    private String targetGroupConversationId() {
+        if (agentSettingsService != null) {
+            java.util.Set<String> allowed = agentSettingsService.allowedGroupOpenids();
+            if (allowed != null && !allowed.isEmpty()) {
+                return com.liche.qqagent.channel.ConversationIds.qqGroup(allowed.iterator().next());
+            }
+        }
+        return null;
+    }
+
+    private static String clipLine(String text, int max) {
+        String flat = text.replaceAll("\\s+", " ").trim();
+        return flat.length() <= max ? flat : flat.substring(0, max - 1) + "…";
+    }
+
     /** 分享卡片里的视频由系统先读（2026-11-01）：不让模型自己决定"读不读"——它上次读完了却没答视频 */
     private com.liche.qqagent.bilibili.BilibiliTool bilibiliTool;
 
@@ -463,21 +544,6 @@ public class AgentOrchestrator {
                     }
                 }
             }
-            // 2026-12-15：私聊回合结束后，按概率去群里冒个泡（代码控制；群聊回合不触发）
-            if (reply != null && !reply.isBlank()
-                    && !com.liche.qqagent.channel.ConversationIds.isQqGroup(batch.userId())) {
-                ChatChannel chimeChannel = channelFor(batch.channel());
-                if (chimeChannel != null) {
-                    boolean owner = groupIdentityResolver != null
-                            && groupIdentityResolver.isOwner(batch.userId());
-                    try {
-                        chimeChannel.maybeGroupChimeFromPrivate(batch.botId(), batch.userId(), owner,
-                                batch.historyContent(), reply);
-                    } catch (RuntimeException chimeFailure) {
-                        log.warn("私聊转群冒泡失败 user={}: {}", batch.userId(), chimeFailure.getMessage());
-                    }
-                }
-            }
             // 语音排在最后一条（2026-10-22）：不管这一轮有没有文字，都在文字之后发
             String pendingVoice = VoiceOutbox.drain();
             if (pendingVoice != null) {
@@ -722,6 +788,8 @@ public class AgentOrchestrator {
             }
             try {
                 String agentContent = withGroupBackground(userId, batch, content);
+                // 2026-12-16 v7：两边互通——群聊时带上最近的私聊几句，私聊时带上最近的群聊（只作背景）
+                agentContent = withCrossSideBackground(userId, agentContent);
                 reply = invokeAgent(batch, identity, agentContent, profile, mem, history, documents, sink,
                         extracted.failures(), extracted.videoFrameImages(), extracted.videoNotes());
             } finally {
@@ -931,41 +999,84 @@ public class AgentOrchestrator {
             }
             String currentText = batch.historyContent();
             String owner = agentSettingsService.ownerTitle();
+            String hintTokens = batch.groupHint() == null ? "" : batch.groupHint();
+            boolean fromBot = hintTokens.contains("fromBot");
+            boolean atSelf = hintTokens.contains("atSelf");
+            boolean atOther = hintTokens.contains("atOther");
             // 名字命中（同音/错字/妹妹等只代表"可能提到我"；真叫还是只是提到，由 LLM 判断后决定怎么回）
-            boolean xiaoxiNamed = GroupNames.xiaoxiNamed(currentText);
+            boolean xiaoxiNamed = hintTokens.contains("name") || GroupNames.xiaoxiNamed(currentText);
             boolean userCallsSister = GroupNames.zhixiaNamed(currentText);
-            String hint = null;
-            if (xiaoxiNamed) {
-                hint = "【提示】这条消息里出现了你的名字（或很像你名字的说法——可能是叫你，也可能只是提到你、跟别人聊到你、"
-                        + "或打错成同音词）：如果是在叫你，就正常回应；如果只是提到你，就像偷偷冒个泡那样轻轻探个头"
-                        + "（一两句、低存在感、别抢话、别打断他们聊天）；不用问「你叫我吗」。"
-                        + (userCallsSister ? "（消息里也提到了姐姐知夏：姐姐自己也会看到，不用替她答。）" : "");
+            int botStreak = 0;
+            java.util.regex.Matcher streakMatcher = java.util.regex.Pattern.compile("streak=(\\d+)").matcher(hintTokens);
+            if (streakMatcher.find()) {
+                try { botStreak = Integer.parseInt(streakMatcher.group(1)); } catch (NumberFormatException ignored) { }
+            }
+            StringBuilder hint = new StringBuilder();
+            if (fromBot) {
+                if (xiaoxiNamed) {
+                    hint.append("【提示】姐姐（知夏）的这条消息里出现了你的名字（或很像你名字的说法）：真在叫你 → 正常回应；")
+                            .append("只是提到你 → 像偷偷冒个泡那样轻轻探个头（一两句、低存在感、别抢话、别打断她）；")
+                            .append("不想回也可以只输出 [不回]。");
+                } else {
+                    hint.append("【提示】这是姐姐（知夏）发来的消息（不是" + owner + "）：想回就回；")
+                            .append("不想回/没话/没必要就只输出 [不回]（不要解释、不要调用工具）。");
+                }
+            } else if (atSelf) {
+                hint.append("【提示】" + owner + "在群里 @ 了你（在叫你）：正常回应他，别只回 [不回]；不要写 @ 或任何 @ 标记。");
+            } else if (xiaoxiNamed) {
+                hint.append("【提示】这条消息里出现了你的名字（或很像你名字的说法——可能是叫你，也可能只是提到你、跟别人聊到你、")
+                        .append("或打错成同音词）：如果是在叫你，就正常回应；如果只是提到你，就像偷偷冒个泡那样轻轻探个头")
+                        .append("（一两句、低存在感、别抢话、别打断他们聊天），也可以只输出 [不回]；不用问「你叫我吗」。")
+                        .append(userCallsSister ? "（消息里也提到了姐姐知夏：姐姐自己也会看到，不用替她答。）" : "");
+            } else if (atOther) {
+                hint.append("【提示】" + owner + "在群里 @ 了别人（不是叫你）：一般不抢答；想冒个泡或有话说也可以接；不想回就只输出 [不回]。")
+                        .append(userCallsSister ? "（提到了姐姐知夏：姐姐自己会看到，不用替她答。）" : "");
             } else if (userCallsSister) {
-                hint = "【提示】这条更像是在叫姐姐知夏（或跟她说话）：你可以黏一句「姐姐」或附和，"
-                        + "别抢答、别替姐姐答（直接写「姐姐」，不要写 @ 或任何 @ 标记）。";
-            } else if (groupChatGovernor != null) {
+                hint.append("【提示】这条更像是在跟姐姐知夏说话/叫姐姐：你可以黏一句「姐姐」或附和，也可以安静看着、只输出 [不回]；")
+                        .append("别替姐姐答（直接写「姐姐」，不要写 @ 或任何 @ 标记）。");
+            } else {
+                hint.append("【提示】" + owner + "发了一条群消息：想接就自然接（一次一两句、别刷屏）；")
+                        .append("不想接/没话/在忙/觉得不该你接，就只输出 [不回]（不要解释、不要调用工具）。");
+            }
+            // 防没完没了：连续机器人消息太多（哥哥没参与）→ 提醒 LLM 收住（不硬拦，交给她判断）
+            if (fromBot && botStreak >= 3) {
+                hint.append("\n【提醒】你们俩已经连续来回 ").append(botStreak)
+                        .append(" 条了（").append(owner).append("没参与）：除非她明确叫你或有正事，这轮别再回，只输出 [不回]。");
+            }
+            // 40% 顺口叫姐姐（代码掷骰；只决定"给不给这个提示"，叫不叫、怎么写由 LLM）
+            if (!fromBot && !xiaoxiNamed && !userCallsSister) {
                 int chance = agentSettingsService.groupSisterCallChancePercent();
                 if (chance > 0 && java.util.concurrent.ThreadLocalRandom.current().nextInt(100) < chance) {
-                    hint = "【本轮随机】这轮你可以顺口叫上姐姐（直接写「姐姐」黏一黏她；不要写 @ 或任何 @ 标记）；不叫也行。";
+                    hint.append("\n【本轮随机】这轮你可以顺口叫上姐姐（直接写「姐姐」黏一黏她；不要写 @ 或任何 @ 标记）；不叫也行。");
                 }
             }
-            if (hint != null) {
+            if (hint.length() > 0) {
                 persona = persona == null || persona.isBlank()
-                        ? hint : persona + NEWLINE + NEWLINE + hint;
+                        ? hint.toString() : persona + NEWLINE + NEWLINE + hint;
             }
             if (groupChatGovernor != null) {
                 // 自主额度提示放本轮输入里（不塞系统提示词，避免每轮前缀缓存失效）
                 GroupChatGovernor.QuotaStatus quota = groupChatGovernor.quotaStatus(conv);
                 int cooldown = agentSettingsService.groupReplyCooldownSeconds();
+                int botCooldown = agentSettingsService.groupBotChatCooldownSeconds();
                 agentText = agentText + "\n\n【群聊自主额度（系统提示，不是" + owner + "说的）】" + quota.describe()
-                        + "。这份额度只用于你主动说话（回姐姐的话、私聊后去群里冒泡等）；回" + owner + "不占它（@ 或叫名字必回）。"
-                        + "额度用完就安静到下一个整点；两次发言至少间隔 " + cooldown
-                        + " 秒。" + owner + "问起额度可以如实说，平时不用主动报数。";
+                        + "。这份额度只用于你主动说话（主动找姐姐、回姐姐的话、自己开话题）；回" + owner + "不占它。"
+                        + "额度用完就尽量别主动找姐姐（她叫你/有正事除外）；" + owner + "问起额度可以如实说，平时不用主动报数。"
+                        + "【发送节奏】你发出的消息之间至少隔 " + cooldown + " 秒；回姐姐的话至少隔 " + botCooldown
+                        + " 秒（代码只是推迟发送，不会丢消息）。";
             }
         }
-        return agentLoop.chat(userId, batch.botId(), batch.channel(),
+        String reply = agentLoop.chat(userId, batch.botId(), batch.channel(),
                 persona, memory.coreSection(),
                 memory.workSection(), history, agentText, allImages, documents, sink);
+        // 2026-12-16 v7：群聊里 LLM 可以选择不回——只输出 [不回]；这里识别后返回 null（不发送、不写助手记忆）
+        if (com.liche.qqagent.channel.ConversationIds.isQqGroup(batch.userId()) && SilentReply.isSilent(reply)) {
+            log.info("群聊这轮选择不回 user={} replyChars={} content={}", batch.userId(),
+                    reply == null ? 0 : reply.length(), batch.historyContent().length() > 60
+                            ? batch.historyContent().substring(0, 60) + "…" : batch.historyContent());
+            return null;
+        }
+        return reply;
     }
 
     /**
@@ -987,13 +1098,18 @@ public class AgentOrchestrator {
     // Persists short-term and conversation memory and schedules autonomous extraction.
     private void persistConversation(InboundMessageBatch batch, String taskId, String userId,
                                      UserProfile profile, String reply) {
+        boolean silent = reply == null || SilentReply.isSilent(reply);
         contextStore.push(userId, "user", batch.historyContent(), batch.messageIds());
-        contextStore.push(userId, "assistant", reply, batch.messageIds());
+        if (!silent) {
+            contextStore.push(userId, "assistant", reply, batch.messageIds());
+        }
         if (conversationMemoryService != null && !Boolean.FALSE.equals(profile.getMemoryEnabled())) {
             conversationMemoryService.record(userId, "user", taskId + ":user",
                     batch.historyContent(), batch.messageIds(), null);
-            conversationMemoryService.record(userId, "assistant", taskId + ":assistant",
-                    reply, batch.messageIds(), null);
+            if (!silent) {
+                conversationMemoryService.record(userId, "assistant", taskId + ":assistant",
+                        reply, batch.messageIds(), null);
+            }
         }
         // 2026-12-15：群聊**不**触发记忆提取——群里人设/记忆是借用机主的（读），
         // 但群里的对话不往主人记忆里写（防污染）；群里产生的信息要记，私聊说或者以后单独设计。

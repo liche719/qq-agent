@@ -16,11 +16,29 @@ import java.util.List;
  */
 public record InboundMessage(String msgId, String userId, String content, long timestamp, String type,
                              String botId, String channel, List<String> images, List<InboundAttachment> attachments,
-                             String quotedContent, List<String> quotedImages, List<InboundAttachment> quotedAttachments) {
+                             String quotedContent, List<String> quotedImages, List<InboundAttachment> quotedAttachments,
+                             String groupHint) {
+
+    /**
+     * 群聊消息的"路由标记"（2026-12-16 v7）：QQ 适配层在判断完 @/名字后带上，如 {@code atSelf}、{@code atOther}、
+     * {@code fromBot}、{@code name}；编排层据此给 LLM 写提示（她该不该接、是不是在叫她）。其它通道为 null。
+     */
+    public InboundMessage(String msgId, String userId, String content, long timestamp, String type,
+                          String botId, String channel, List<String> images, List<InboundAttachment> attachments,
+                          String quotedContent, List<String> quotedImages, List<InboundAttachment> quotedAttachments) {
+        this(msgId, userId, content, timestamp, type, botId, channel, images, attachments,
+                quotedContent, quotedImages, quotedAttachments, null);
+    }
 
     public InboundMessage(String msgId, String userId, String content, long timestamp, String type,
                           String botId, String channel) {
-        this(msgId, userId, content, timestamp, type, botId, channel, List.of(), List.of(), "", List.of(), List.of());
+        this(msgId, userId, content, timestamp, type, botId, channel, List.of(), List.of(), "", List.of(), List.of(), null);
+    }
+
+    /** 附上群聊路由标记（不改 content，避免污染历史/记忆） */
+    public InboundMessage withGroupHint(String hint) {
+        return new InboundMessage(msgId, userId, content, timestamp, type, botId, channel, images, attachments,
+                quotedContent, quotedImages, quotedAttachments, hint);
     }
 
     public static InboundMessage text(String msgId, String userId, String content) {

@@ -80,6 +80,24 @@ public record InboundMessageBatch(List<InboundMessage> messages, String replyToM
         return result.toString();
     }
 
+    /** 群聊路由标记（atSelf/atOther/fromBot/name 的并集；空表示没有） */
+    public String groupHint() {
+        java.util.LinkedHashSet<String> tokens = new java.util.LinkedHashSet<>();
+        for (InboundMessage message : messages) {
+            String hint = message.groupHint();
+            if (hint == null || hint.isBlank()) {
+                continue;
+            }
+            for (String token : hint.split(",")) {
+                String trimmed = token.trim();
+                if (!trimmed.isEmpty()) {
+                    tokens.add(trimmed);
+                }
+            }
+        }
+        return String.join(",", tokens);
+    }
+
     public String quotedContent() {
         List<String> sections = new ArrayList<>();
         for (int index = 0; index < messages.size(); index++) {

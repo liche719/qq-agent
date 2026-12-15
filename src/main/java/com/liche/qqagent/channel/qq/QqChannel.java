@@ -239,20 +239,19 @@ public class QqChannel implements ChatChannel {
     private final ConcurrentMap<String, java.util.Set<String>> humanMemberOpenids = new ConcurrentHashMap<>();
     /** 群会话 → 本轮触发消息到达时间：用于"随机 3~10 秒内回复"的真人感延迟（只对第一条发出的消息生效） */
     private final ConcurrentMap<String, Long> groupTurnStartedAt = new ConcurrentHashMap<>();
-    /** 群会话 → 冷却期间挂起的最新一条普通消息（间隔到了补回一轮，不吞消息） */
+    /** 群会话 → 本轮是不是由机器人消息触发（决定回姐姐时是否要遵守互聊最小间隔） */
+    private final ConcurrentMap<String, Boolean> groupTurnFromBot = new ConcurrentHashMap<>();
     /** 群会话 → 最后一条群消息（含自己发出的/回声）时间：判断"群里安静了多久"（自己开话题用） */
     private final ConcurrentMap<String, Long> lastGroupEventAt = new ConcurrentHashMap<>();
+    /** 群会话 → 上次发出群消息的时间（6s 最小发送间隔用） */
+    private final ConcurrentMap<String, Long> lastGroupSendAt = new ConcurrentHashMap<>();
+    /** 群会话 → 上次"回机器人"发出的时间（回姐姐时的 45s 最小发送间隔用） */
+    private final ConcurrentMap<String, Long> lastBotReplySentAt = new ConcurrentHashMap<>();
+    /** 群会话 → 连续机器人消息数（中间没有哥哥说话）：用于提示"别没完没了"（不硬拦，交给 LLM） */
+    private final ConcurrentMap<String, Integer> groupBotStreak = new ConcurrentHashMap<>();
     /** 自己开话题的定时检查（每 60 秒；群里安静够久 + 你在活跃窗口 + 额度/间隔/随机都过 → 小汐先喊姐姐） */
     private volatile ScheduledExecutorService proactiveChatExecutor;
-    private final ConcurrentMap<String, PendingGroupReply> pendingGroupReplies = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, ScheduledFuture<?>> pendingGroupReplyTasks = new ConcurrentHashMap<>();
-    private volatile ScheduledExecutorService pendingGroupReplyExecutor;
-    /** 群聊挂起消息：冷却结束时用最新这条补回一轮（P1 连发补偿） */
-    private record PendingGroupReply(JsonNode data, QqMessageMapper.GroupMessage message, String speaker,
-                                     String content, java.util.List<String> images,
-                                     QqAttachmentParser.Payload payload) {
-    }
-    /** 最近一个群会话：机主私聊后冒泡的兜底目标（设置里没填群白名单时用） */
+    /** 最近一个群会话：私聊/桥接工具找群时的兜底目标（设置里没填群白名单时用） */
     private volatile String lastGroupConversationId;
     /** conversationId + msgId -> 接收时间，用于指定消息的被动回复窗口判断。 */
     /** userId -> 输入状态续期任务 */
@@ -788,7 +787,7 @@ public class QqChannel implements ChatChannel {
             return;
         }
         if (!allowInbound(openid, msgId)) return;
-        // 私聊 = 你在线：刷新活跃时间（私聊后的群冒泡、机器人互聊窗口、自己开话题都认这次私聊）
+        // 私聊 = 你在线：刷新活跃时间（自己开话题的活跃窗口、给 LLM 的"哥哥在不在"提示都认这次私聊）
         if (groupChatGovernor != null) {
             String groupConv = targetGroupConversation();
             if (groupConv != null && !groupConv.isBlank()) {
@@ -896,6 +895,11 @@ public class QqChannel implements ChatChannel {
         String conversationId = QqMessages.groupConversationId(message.groupOpenid());
         lastGroupEventAt.put(conversationId, System.currentTimeMillis());
         if (message.bot()) {
+            groupBotStreak.merge(conversationId, 1, Integer::sum);
+        } else {
+            groupBotStreak.put(conversationId, 0);
+        }
+        if (message.bot()) {
             if (isOwnMessage(conversationId, message.messageId())) {
                 // 平台回显自己发出去的消息：顺手记住自己的群 member_openid，然后忽略（别自聊）
                 if (!message.memberOpenid().isBlank()) {
@@ -930,76 +934,47 @@ public class QqChannel implements ChatChannel {
         learnSelfMemberFromMentions(data, conversationId);
         // 名字命中（含同音/错字/妹妹等；只代表"可能提到了我"，是否真叫由 LLM 判断）
         boolean namedSelf = GroupNames.xiaoxiNamed(content);
-        boolean mentioned = atEvent || mentionsSelf(data, conversationId)
-                || (message.bot() && namedSelf);
+        boolean atSelf = atEvent || mentionsSelf(data, conversationId);
+        boolean atOther = !atSelf && hasOtherMention(data, conversationId);
         boolean requireMention = agentSettingsService != null
                 ? agentSettingsService.groupRequireMention() : groupRequireMention;
-        boolean addressed;
+        String hint;
         if (message.bot()) {
-            // 另一个机器人（姐姐）：受互聊闸门约束（在线窗口/冷却/本小时自主额度/随机概率）
-            if (groupChatGovernor == null) {
-                addressed = false;
-            } else {
-                com.liche.qqagent.agent.GroupChatGovernor.Decision decision =
-                        groupChatGovernor.tryAcquireBotReply(conversationId, mentioned);
-                addressed = decision.allowed();
-                log.info("[qq] group bot msg group={} member={} mentioned={} allowed={} reason={} content={}",
-                        message.groupOpenid(), message.memberOpenid(), mentioned, addressed,
-                        decision.reason(), clipForLog(content, 60));
+            // 2026-12-16 v7：机器人消息也不再被概率/冷却/额度拦掉——都交给 LLM，由她决定回不回（[不回]）
+            if (agentSettingsService != null && !agentSettingsService.groupReplyBots()) {
+                log.debug("[qq] group bot msg ignored (groupReplyBots=false) group={}", message.groupOpenid());
+                return;
             }
+            if (groupChatGovernor != null) {
+                groupChatGovernor.recordBotTurn(conversationId);
+            }
+            StringBuilder sb = new StringBuilder("fromBot");
+            if (atSelf) sb.append(",atSelf");
+            if (namedSelf) sb.append(",name");
+            sb.append(",streak=").append(groupBotStreak.getOrDefault(conversationId, 1));
+            hint = sb.toString();
+            log.info("[qq] group bot msg -> LLM group={} member={} atSelf={} named={} content={}",
+                    message.groupOpenid(), message.memberOpenid(), atSelf, namedSelf, clipForLog(content, 60));
         } else {
             if (!data.path("mentions").isEmpty()) {
                 log.info("[qq] group human mention group={} member={} mentioned={} mentions={} content={}",
-                        message.groupOpenid(), message.memberOpenid(), mentioned,
+                        message.groupOpenid(), message.memberOpenid(), atSelf,
                         data.path("mentions").toString(), clipForLog(content, 80));
             }
-            boolean mentionsSomeoneElse = hasOtherMention(data, conversationId);
-            if (mentionsSomeoneElse && !mentioned && !namedSelf) {
-                // 机主明确 @ 了别的成员且没叫小汐：不抢答（让被 @ 的人回）
-                addressed = false;
-                log.info("[qq] group human msg @someone else -> 小汐不抢答 group={} content={}",
+            if (requireMention && !atSelf && !namedSelf) {
+                log.debug("[qq] group human msg ignored (requireMention) group={} content={}",
                         message.groupOpenid(), clipForLog(content, 60));
-            } else if (!mentioned && !namedSelf && requireMention) {
-                addressed = false;
-            } else if (groupChatGovernor != null) {
-                boolean direct = mentioned || namedSelf;
-                if (!direct) {
-                    // P1 连发补偿：冷却期间不吞消息——挂起最新这条，间隔到了再补回一轮
-                    long waitMs = groupChatGovernor.humanCooldownRemainingMillis(conversationId);
-                    if (waitMs > 0) {
-                        enqueuePendingGroupReply(conversationId, waitMs, data, message, speaker, content, images, payload);
-                        log.info("[qq] group human msg deferred group={} waitMs={} content={}",
-                                message.groupOpenid(), waitMs, clipForLog(content, 60));
-                        return;
-                    }
-                    // P0 保底：小汐对普通消息一律要回（不随机不回）；延迟/间隔由延迟与挂起负责
-                    com.liche.qqagent.agent.GroupChatGovernor.Decision decision =
-                            groupChatGovernor.tryAcquireHumanReply(conversationId, false);
-                    addressed = decision.allowed();
-                    if (!addressed) {
-                        log.info("[qq] group human msg skipped group={} reason={} content={}",
-                                message.groupOpenid(), decision.reason(), clipForLog(content, 60));
-                        return;
-                    }
-                } else {
-                    clearPendingGroupReply(conversationId);
-                    com.liche.qqagent.agent.GroupChatGovernor.Decision decision =
-                            groupChatGovernor.tryAcquireHumanReply(conversationId, true);
-                    addressed = decision.allowed();
-                }
-            } else {
-                addressed = true;
+                return;
             }
+            StringBuilder sb = new StringBuilder();
+            if (atSelf) sb.append("atSelf");
+            if (atOther) { if (sb.length() > 0) sb.append(','); sb.append("atOther"); }
+            if (namedSelf) { if (sb.length() > 0) sb.append(','); sb.append("name"); }
+            hint = sb.toString();
+            log.info("[qq] group human msg -> LLM group={} member={} atSelf={} atOther={} named={} content={}",
+                    message.groupOpenid(), message.memberOpenid(), atSelf, atOther, namedSelf, clipForLog(content, 60));
         }
-        if (!addressed) {
-            log.debug("[qq] group message ignored (not addressed) group={} bot={}",
-                    message.groupOpenid(), message.bot());
-            return;
-        }
-        if (!message.bot()) {
-            clearPendingGroupReply(conversationId);
-        }
-        handleGroupMessage(data, message, speaker, content, images, payload);
+        handleGroupMessage(data, message, speaker, content, images, payload, hint);
     }
 
     private static String groupSpeakerLabel(QqMessageMapper.GroupMessage message) {
@@ -1010,7 +985,7 @@ public class QqChannel implements ChatChannel {
     // Converts a group mention event while keeping the group conversation scope.
     private void handleGroupMessage(JsonNode data, QqMessageMapper.GroupMessage message, String speaker,
                                     String content, java.util.List<String> images,
-                                    QqAttachmentParser.Payload payload) {
+                                    QqAttachmentParser.Payload payload, String groupHint) {
         String groupOpenid = message.groupOpenid();
         String memberOpenid = message.memberOpenid();
         String msgId = message.messageId();
@@ -1019,9 +994,8 @@ public class QqChannel implements ChatChannel {
             return;
         }
         String conversationId = QqMessages.groupConversationId(groupOpenid);
-        if (!allowInbound(conversationId, msgId)) {
-            return;
-        }
+        // 2026-12-16 v7：群聊不再做"入站限流"（原来按会话 20 条/分钟会把消息直接拦掉——LLM 根本没看到，等于丢消息；
+        // 这个群只有哥哥+俩机器人，没有刷屏风险）；私聊的限流保持不动。
         rememberReplyWindow(conversationId, msgId);
         if (handleContinuationRequest(conversationId, content, msgId)) {
             return;
@@ -1044,7 +1018,8 @@ public class QqChannel implements ChatChannel {
                 payload.voiceCount(), quote.content().length());
         lastGroupConversationId = conversationId;
         groupTurnStartedAt.put(conversationId, System.currentTimeMillis());
-        orchestrator.onInbound(inbound);
+        groupTurnFromBot.put(conversationId, message.bot());
+        orchestrator.onInbound(groupHint == null || groupHint.isBlank() ? inbound : inbound.withGroupHint(groupHint));
     }
 
     /** 私聊白名单（2026-12-15）：空 = 不限制；设置后台/环境变量可配 */
@@ -2060,6 +2035,10 @@ public class QqChannel implements ChatChannel {
         if (turnStartedAt != null) {
             waitHumanLikeDelay(conversationId, turnStartedAt);
         }
+        if (QqMessages.isGroup(conversationId)) {
+            // 所有群消息都从这里发出：等完延迟/间隔后再记"上次发送时间"（下一次发送据此排 6s/45s 间隔）
+            lastGroupSendAt.put(conversationId, System.currentTimeMillis());
+        }
         return messageSender().post(conversationId, localizeGroupMentions(conversationId, text),
                 markdown, replyToMsgId);
     }
@@ -2143,72 +2122,6 @@ public class QqChannel implements ChatChannel {
         return pool[java.util.concurrent.ThreadLocalRandom.current().nextInt(pool.length)];
     }
 
-    /** P1 连发补偿：冷却期间把最新一条普通消息挂起；到点后用它补回一轮（中间更早的消息进群背景，不单独回） */
-    private void enqueuePendingGroupReply(String conversationId, long waitMs, JsonNode data,
-                                          QqMessageMapper.GroupMessage message, String speaker, String content,
-                                          java.util.List<String> images, QqAttachmentParser.Payload payload) {
-        pendingGroupReplies.put(conversationId,
-                new PendingGroupReply(data, message, speaker, content, images, payload));
-        ScheduledFuture<?> existing = pendingGroupReplyTasks.get(conversationId);
-        if (existing != null && !existing.isDone()) {
-            return; // 已有定时任务；它醒来时会取最新挂起的那条
-        }
-        ScheduledFuture<?> task = pendingGroupReplyExecutor().schedule(
-                () -> pumpPendingGroupReply(conversationId), Math.max(50L, waitMs + 40L),
-                java.util.concurrent.TimeUnit.MILLISECONDS);
-        pendingGroupReplyTasks.put(conversationId, task);
-    }
-
-    private void pumpPendingGroupReply(String conversationId) {
-        pendingGroupReplyTasks.remove(conversationId);
-        PendingGroupReply pending = pendingGroupReplies.remove(conversationId);
-        if (pending == null) {
-            return;
-        }
-        long remaining = groupChatGovernor == null ? 0L
-                : groupChatGovernor.humanCooldownRemainingMillis(conversationId);
-        if (remaining > 0) {
-            pendingGroupReplies.put(conversationId, pending);
-            ScheduledFuture<?> task = pendingGroupReplyExecutor().schedule(
-                    () -> pumpPendingGroupReply(conversationId), remaining + 40L,
-                    java.util.concurrent.TimeUnit.MILLISECONDS);
-            pendingGroupReplyTasks.put(conversationId, task);
-            return;
-        }
-        if (groupChatGovernor != null && !groupChatGovernor.tryAcquireHumanReply(conversationId, false).allowed()) {
-            return;
-        }
-        log.info("[qq] group deferred reply fired group={} content={}",
-                conversationId, clipForLog(pending.content(), 60));
-        handleGroupMessage(pending.data(), pending.message(), pending.speaker(), pending.content(),
-                pending.images(), pending.payload());
-    }
-
-    private void clearPendingGroupReply(String conversationId) {
-        pendingGroupReplies.remove(conversationId);
-        ScheduledFuture<?> task = pendingGroupReplyTasks.remove(conversationId);
-        if (task != null) {
-            task.cancel(false);
-        }
-    }
-
-    private ScheduledExecutorService pendingGroupReplyExecutor() {
-        ScheduledExecutorService executor = pendingGroupReplyExecutor;
-        if (executor == null) {
-            synchronized (this) {
-                if (pendingGroupReplyExecutor == null) {
-                    pendingGroupReplyExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
-                        Thread thread = new Thread(r, "qq-group-deferred-reply");
-                        thread.setDaemon(true);
-                        return thread;
-                    });
-                }
-                executor = pendingGroupReplyExecutor;
-            }
-        }
-        return executor;
-    }
-
     /**
      * 2026-12-15：群里回复前按随机目标（默认 3~10 秒）等一等，像真人打字。
      * 从触发消息到达开始算，生成已经花掉的时间会抵扣——生成慢就不额外等；只对本轮第一条发出的消息生效。
@@ -2217,83 +2130,39 @@ public class QqChannel implements ChatChannel {
         if (agentSettingsService == null || !QqMessages.isGroup(conversationId)) {
             return;
         }
+        boolean fromBot = Boolean.TRUE.equals(groupTurnFromBot.remove(conversationId));
+        long now = System.currentTimeMillis();
         int lo = agentSettingsService.groupReplyDelayMinSeconds();
         int hi = Math.max(lo, agentSettingsService.groupReplyDelayMaxSeconds());
-        if (hi <= 0) {
-            return;
+        int targetSeconds = hi <= 0 ? 0
+                : (lo >= hi ? hi : lo + java.util.concurrent.ThreadLocalRandom.current().nextInt(hi - lo + 1));
+        long deadline = turnStartedAt + targetSeconds * 1000L;
+        // 2026-12-16 v7：6s 最小间隔 / 回姐姐的 45s 间隔都改成"推迟发送"而不是"丢消息"——所有消息都先给 LLM 看
+        int cooldownSeconds = agentSettingsService.groupReplyCooldownSeconds();
+        if (cooldownSeconds > 0) {
+            deadline = Math.max(deadline, lastGroupSendAt.getOrDefault(conversationId, 0L) + cooldownSeconds * 1000L);
         }
-        int targetSeconds = lo >= hi ? hi
-                : lo + java.util.concurrent.ThreadLocalRandom.current().nextInt(hi - lo + 1);
-        long targetMs = targetSeconds * 1000L;
-        long elapsed = System.currentTimeMillis() - turnStartedAt;
-        if (elapsed < 0 || elapsed > 60_000L || elapsed >= targetMs) {
-            return;
+        if (fromBot) {
+            int botCooldownSeconds = agentSettingsService.groupBotChatCooldownSeconds();
+            if (botCooldownSeconds > 0) {
+                deadline = Math.max(deadline,
+                        lastBotReplySentAt.getOrDefault(conversationId, 0L) + botCooldownSeconds * 1000L);
+            }
         }
-        long waitMs = targetMs - elapsed;
-        try {
-            Thread.sleep(waitMs);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return;
+        long waitMs = deadline - now;
+        if (waitMs > 200L && waitMs < 120_000L) {
+            try {
+                Thread.sleep(waitMs);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            log.info("[qq] group reply delayed {}ms (target {}s, fromBot={}) conv={}",
+                    waitMs, targetSeconds, fromBot, conversationId);
         }
-        log.info("[qq] group reply delayed {}ms (target {}s, generation {}ms) conv={}",
-                waitMs, targetSeconds, elapsed, conversationId);
-    }
-
-    // 2026-12-15：私聊后去群里"告状"的模板（纯代码挑；会把哥哥私聊原话截一小段给姐姐看——群里只有哥哥和俩机器人）
-    // %O = 对用户的称呼（默认「哥哥」），%E = 私聊原话摘录
-    private static final String[] CHIME_TEMPLATES = {
-            "姐姐～%O刚私聊我：「%E」… 你说他是不是在逗我 🐟",
-            "偷偷跟姐姐说：%O刚私聊我「%E」，我先记下了 🐟",
-            "姐姐你看，%O刚私聊我说「%E」——你怎么看？🐟",
-            "嘿嘿，%O刚私聊我「%E」，我转头就告诉姐姐 🐟"
-    };
-
-    /**
-     * 私聊回合结束：按 {@code groupPrivateChimePercent}（默认 30%）到群里说一嘴刚聊了什么。
-     * 代码控制概率与选句；把机主私聊原话截一段（默认 36 字）引给姐姐看；消耗当小时自主额度。
-     */
-    @Override
-    public void maybeGroupChimeFromPrivate(String botId, String userId, boolean owner,
-                                            String privateUserText, String replyText) {
-        if (!owner || agentSettingsService == null || groupChatGovernor == null) {
-            return;
+        if (fromBot) {
+            lastBotReplySentAt.put(conversationId, System.currentTimeMillis());
         }
-        int percent = agentSettingsService.groupPrivateChimePercent();
-        if (percent <= 0 || java.util.concurrent.ThreadLocalRandom.current().nextInt(100) >= percent) {
-            return;
-        }
-        String groupConv = targetGroupConversation();
-        if (groupConv == null || groupConv.isBlank()) {
-            return;
-        }
-        groupChatGovernor.recordHumanMessage(groupConv);
-        com.liche.qqagent.agent.GroupChatGovernor.Decision quota = groupChatGovernor.tryAcquireAutonomous(groupConv);
-        if (!quota.allowed()) {
-            log.info("[qq] private->group chime skipped group={} reason={}", groupConv, quota.reason());
-            return;
-        }
-        String excerpt = gossipExcerpt(privateUserText);
-        String ownerName = agentSettingsService.ownerTitle();
-        String template = CHIME_TEMPLATES[java.util.concurrent.ThreadLocalRandom.current().nextInt(CHIME_TEMPLATES.length)];
-        String text = template.replace("%O", ownerName).replace("%E", excerpt);
-        boolean sent = sendProactive(groupConv, text, looksLikeMarkdown(text));
-        log.info("[qq] private->group chime sent={} group={} text={}", sent, groupConv, text);
-    }
-
-    /** 私聊原话截一段给群里"告状"用：压平空白、去引用/媒体标记、最多 36 字 */
-    private static String gossipExcerpt(String privateUserText) {
-        if (privateUserText == null) {
-            return "（他刚跟我聊了会儿）";
-        }
-        String flat = privateUserText
-                .replaceAll("\\[历史消息[^\\]]*\\]", " ")
-                .replaceAll("\\s+", " ")
-                .trim();
-        if (flat.isBlank()) {
-            return "（他刚跟我聊了会儿）";
-        }
-        return flat.length() <= 36 ? flat : flat.substring(0, 36) + "…";
     }
 
     private String targetGroupConversation() {
@@ -2304,6 +2173,33 @@ public class QqChannel implements ChatChannel {
             }
         }
         return lastGroupConversationId;
+    }
+
+    /** 当前目标群会话（桥接工具用：群白名单第一个，或最近活跃的群） */
+    public String targetGroupConversationId() {
+        return targetGroupConversation();
+    }
+
+    /** 最近活跃的群会话（桥接工具兜底用） */
+    public String lastGroupConversationId() {
+        return lastGroupConversationId;
+    }
+
+    /**
+     * 桥接发送（2026-12-16 v7）：在私聊里往群里发一条 / 在群里往私聊发一条。按主动消息走（QQ 主动配额默认不限）；
+     * 发成功后由 ChatBridgeService 补记到对应会话的记录里。返回是否确认发出。
+     */
+    public boolean sendBridgeMessage(String conversationId, String text) {
+        if (conversationId == null || conversationId.isBlank() || text == null || text.isBlank()) {
+            return false;
+        }
+        String cleaned = localizeGroupMentions(conversationId, text.strip());
+        boolean sent = sendProactive(conversationId, cleaned, looksLikeMarkdown(cleaned));
+        if (sent && QqMessages.isGroup(conversationId) && groupHistoryStore != null) {
+            groupHistoryStore.record(conversationId, "bridge-" + System.nanoTime(), "小汐", cleaned, true);
+        }
+        log.info("[qq] bridge send sent={} target={} text={}", sent, conversationId, clipForLog(cleaned, 60));
+        return sent;
     }
 
     /**
@@ -2614,12 +2510,12 @@ public class QqChannel implements ChatChannel {
         stopHeartbeat();
         if (typingExecutor != null) { typingExecutor.shutdownNow(); typingExecutor = null; }
         typingTasks.clear();
-        pendingGroupReplies.clear();
-        pendingGroupReplyTasks.values().forEach(task -> task.cancel(false));
-        pendingGroupReplyTasks.clear();
         if (proactiveChatExecutor != null) { proactiveChatExecutor.shutdownNow(); proactiveChatExecutor = null; }
         lastGroupEventAt.clear();
-        if (pendingGroupReplyExecutor != null) { pendingGroupReplyExecutor.shutdownNow(); pendingGroupReplyExecutor = null; }
+        lastGroupSendAt.clear();
+        lastBotReplySentAt.clear();
+        groupTurnFromBot.clear();
+        groupBotStreak.clear();
         replyWindow.clear();
         quoteCache.clear();
         streamStates.clear();

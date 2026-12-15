@@ -52,14 +52,12 @@ class AgentSettingsServiceTest {
         assertEquals(3, settings.groupReplyDelayMinSeconds());
         assertEquals(10, settings.groupReplyDelayMaxSeconds());
         assertEquals(40, settings.groupSisterCallChancePercent());
-        assertEquals(30, settings.groupPrivateChimePercent());
         assertTrue(settings.groupProactiveChatEnabled());
         assertEquals(12, settings.groupProactiveQuietMinutes());
         assertEquals(30, settings.groupProactiveChancePercent());
         assertEquals(30, settings.groupProactiveMinIntervalMinutes());
         assertEquals(45, settings.groupBotChatCooldownSeconds());
         assertEquals(30, settings.groupBotChatHumanWindowMinutes());
-        assertEquals(50, settings.groupBotChatChancePercent());
         assertFalse(settings.toolProgressEnabled());
         assertTrue(settings.replySplitEnabled());
         assertFalse(settings.streamingEnabled());
@@ -181,21 +179,17 @@ class AgentSettingsServiceTest {
         settings.update(Map.of("messageHandlingMode", "插话"));
         assertEquals("interrupt", settings.messageHandlingMode());
 
-        settings.update(Map.of("groupBotChatChancePercent", 300,
-                "groupBotChatCooldownSeconds", -1, "groupBotChatHumanWindowMinutes", 99999,
+        settings.update(Map.of("groupBotChatCooldownSeconds", -1, "groupBotChatHumanWindowMinutes", 99999,
                 "groupReplyCooldownSeconds", 999, "groupHourlyQuotaMax", 99,
-                "groupReplyDelayMaxSeconds", 999, "groupSisterCallChancePercent", 300,
-                "groupPrivateChimePercent", 300));
+                "groupReplyDelayMaxSeconds", 999, "groupSisterCallChancePercent", 300));
         settings.update(Map.of("groupProactiveQuietMinutes", 1, "groupProactiveChancePercent", 300,
                 "groupProactiveMinIntervalMinutes", 999));
-        assertEquals(100, settings.groupBotChatChancePercent());
         assertEquals(0, settings.groupBotChatCooldownSeconds());
         assertEquals(1440, settings.groupBotChatHumanWindowMinutes());
         assertEquals(120, settings.groupReplyCooldownSeconds());
         assertEquals(20, settings.groupHourlyQuotaMax());
         assertEquals(60, settings.groupReplyDelayMaxSeconds());
         assertEquals(100, settings.groupSisterCallChancePercent());
-        assertEquals(100, settings.groupPrivateChimePercent());
         assertEquals(100, settings.groupProactiveChancePercent());
         assertEquals(3, settings.groupProactiveQuietMinutes(), "安静分钟下限 3");
         assertEquals(240, settings.groupProactiveMinIntervalMinutes(), "间隔上限 240");

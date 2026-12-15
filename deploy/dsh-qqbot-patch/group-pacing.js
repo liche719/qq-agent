@@ -1,60 +1,33 @@
 /**
  * 群聊节奏中间件（本地补丁，2026-12-15/16；原插件 dsh-qqbot 0.5.6 没有节奏/额度/延迟/名字识别能力）。
  *
- * 与 qq-agent 的「小汐」对齐（2026-12-16 v5）：
- *  - 回哥哥（人类）：@ / 叫名字（知夏、小夏、夏夏、同音错字、姐姐、你姐姐；排除「我姐姐/他姐姐/她姐姐」）→ 必回；
- *    普通消息按消息 id 哈希确定性 65% 加入（joinPercent；小汐那边同一哈希且永远保底 → 至少一人回）；
- *    6s 间隔（只跟"上次回哥哥"比）；不占自主额度；群聊首个回复随机延迟 3~10s（从最新触发消息算）。
- *  - 名字命中（不是 @）：总是出来，但由 LLM 判断"是叫她"还是"只是提到/同音词"→ 提示词里让她分别用正常回应/偷偷冒泡。
- *  - 回小汐（机器人消息）：45s 冷却 + 30min 哥哥活跃窗口 + 未点名 50% 概率 + 每小时随机 0~10 条自主额度；
- *    小汐话里出现知夏的名字/姐姐 → 也算名字命中（仍然受额度/窗口约束，跳过冷却与概率）。
- *  - 40% 概率在回复里顺口叫妹妹（给提示词追加一句；直接写名字，不用 @）。
- *  - 私聊后 30% 概率去群里"告状"：`小汐～你哥刚私聊我：「<原话36字>」…`；消耗当小时自主额度。
- *  - 出站清洗：把模型偶尔写出的 `<qqbot-at-user .../>` / `<@...>` 原始标记清掉，避免漏到群里。
+ * v7（2026-12-16）：「回不回」交给 LLM，代码不再用概率/哈希/冷却/额度拦消息——每条消息都交给知夏的 LLM，
+ * 由她决定回不回（不想回/不该她回就只输出 `[不回]`，出站识别后不发出去）。与 qq-agent 的小汐侧一致。
+ *
+ * 仍然由代码负责的：
+ *  - 路由提示（喂给 LLM）：是不是 @ 了她 / 被谁 @ / 有没有提到她的名字（含同音错字/姐姐/你姐姐，排除 我姐姐…）/ 是不是小汐发的 /
+ *    当前自主额度 / 哥哥在不在线 / 40% 顺口叫妹妹的随机提示。**只写提示，不决定回不回**。
+ *  - 发送节奏（只推迟发送，不丢消息）：群里随机延迟 3~10s（从触发消息到达算，生成耗时抵扣）；
+ *    两条群消息之间至少 6s；回小汐的消息之间至少 45s（botCooldownSeconds）。
+ *  - 自主额度（每小时随机 0~10）：只作提示词里的"软预算"（回哥哥不占、主动找小汐/回小汐占）；
+ *    机器人消息每交给 LLM 一次扣 1 条（额度为 0 不扣也不拦）。
+ *  - 名字命中表、出站清洗（去 <qqbot-at-user .../> / <@...>）、[不回] 识别。
+ *  - 私聊：只把"哥哥在私聊里说过话"记为在线（刷新群状态 lastHumanAt）；私聊消息照常回（不拦）。
  */
-
 const states = new Map();
 const pendingDelays = new Map();
-const lastPrivateTexts = new Map();
 
-// 小汐的称呼（含同音/错字；只作"可能提到"候选，是否真叫由 LLM 判断）
-const XIAOXI_NAMES = [
-    '小汐', '知汐', '汐汐', '小西', '小希', '小夕', '小溪', '小熙', '小惜', '小曦', '小锡',
-    '知西', '知希', '知夕', '知溪', '知熙', '知惜', '知曦', '之汐', '之西', '之希', '之夕', '之溪',
-    '笨鱼', '鲨鱼', '傻鱼', '啥鱼', '沙鱼', '小鱼', '妹妹',
-];
-// 知夏的称呼（「姐姐」类另外判断）
+// 知夏的称呼（「姐姐」类另外判断）；只作"可能提到/叫到"的候选，真叫还是只是提到由 LLM 判断
 const ZHIXIA_NAMES = ['知夏', '小夏', '夏夏', '知下', '之夏', '至夏', '值夏', '知霞', '知侠'];
 const ZHIXIA_OTHER_SISTER_RE = /(我|他|她|别人|人家)(的)?姐姐?/g;
 const ZHIXIA_SISTER_RE = /姐姐|你姐/;
-
-function xiaoxiNamed(text) {
-    const s = String(text ?? '');
-    return XIAOXI_NAMES.some((name) => s.includes(name));
-}
 
 function zhixiaNamed(text) {
     const s = String(text ?? '').replace(ZHIXIA_OTHER_SISTER_RE, '');
     return ZHIXIA_NAMES.some((name) => s.includes(name)) || ZHIXIA_SISTER_RE.test(s);
 }
 
-const NAMED_HINT = '【提示】这条消息里出现了你的名字（或很像你名字的说法——可能是叫你，也可能只是提到你、跟别人聊到你、或打错成同音词）：如果是在叫你，就正常回应；如果只是提到你，就像偷偷冒个泡那样轻轻探个头（一两句、低存在感、别抢话、别打断他们聊天）；不用问「你叫我吗」。';
-
-const CHIME_TEMPLATES = [
-    '小汐～%O刚私聊我：「%s」…… 你说他是不是在逗我。',
-    '小汐，%O刚私聊我「%s」，你猜他什么意思？',
-    '跟小汐说一声：%O刚私聊我「%s」，我先记下了。',
-    '小汐，%O刚才私聊我「%s」——你怎么看？',
-];
-
-/** 同一条消息 id 的确定性哈希（与 qq-agent 的 Java 版算法一致：h = h*31 + code，31 位掩码，%100） */
-function replyRoll(messageId) {
-    let h = 0;
-    for (const ch of String(messageId ?? '')) {
-        h = (Math.imul(h, 31) + ch.codePointAt(0)) & 0x7fffffff;
-    }
-    return h % 100;
-}
+const NAMED_HINT = '【提示】这条消息里出现了你的名字（或很像你名字的说法——可能是叫你，也可能只是提到你、跟别人聊到你、或打错成同音词）：如果是在叫你，就正常回应；如果只是提到你，就像偷偷冒个泡那样轻轻探个头（一两句、低存在感、别抢话、别打断他们聊天），也可以只输出 [不回]；不用问「你叫我吗」。';
 
 function num(value, fallback) {
     const n = Number(value);
@@ -69,15 +42,11 @@ function pacingOptions(config) {
         replyCooldownSeconds: Math.max(0, Math.min(120, num(p.replyCooldownSeconds, 6))),
         replyDelayMinSeconds: Math.max(0, Math.min(30, num(p.replyDelayMinSeconds, 3))),
         replyDelayMaxSeconds: Math.max(0, Math.min(60, num(p.replyDelayMaxSeconds, 10))),
-        joinPercent: Math.max(0, Math.min(100, num(p.joinPercent, 65))),
+        botCooldownSeconds: Math.max(0, Math.min(600, num(p.botCooldownSeconds, 45))),
         hourlyQuotaMin: Math.max(0, Math.min(20, num(p.hourlyQuotaMin, 0))),
         hourlyQuotaMax: Math.max(0, Math.min(20, num(p.hourlyQuotaMax, 10))),
-        botCooldownSeconds: Math.max(0, Math.min(600, num(p.botCooldownSeconds, 45))),
         humanWindowMinutes: Math.max(0, Math.min(1440, num(p.humanWindowMinutes, 30))),
-        botChancePercent: Math.max(0, Math.min(100, num(p.botChancePercent, 50))),
-        privateChimePercent: Math.max(0, Math.min(100, num(p.privateChimePercent, 30))),
         callSisterChancePercent: Math.max(0, Math.min(100, num(p.callSisterChancePercent, 40))),
-        ownerTitle: typeof p.ownerTitle === 'string' && p.ownerTitle.trim() !== '' ? p.ownerTitle.trim() : '你哥',
         groupOpenid: typeof p.groupOpenid === 'string' ? p.groupOpenid : '',
     };
 }
@@ -87,8 +56,9 @@ function stateFor(groupOpenid, options) {
     if (state === undefined) {
         state = {
             lastHumanAt: 0,
-            lastHumanReplyAt: 0,
-            lastBotReplyAt: 0,
+            lastSendAt: 0,
+            lastBotReplySentAt: 0,
+            botStreak: 0,
             hourKey: '',
             hourQuota: 0,
             hourUsed: 0,
@@ -115,7 +85,7 @@ function isBotMessage(msg) {
     return msg?.senderIsBot === true || msg?.author?.isBot === true;
 }
 
-/** 是否 @ 了知夏（平台 @ / is_you / 原始标记）；这是"确定在叫"，不需要 LLM 判断 */
+/** 是否 @ 了知夏（平台 @ / is_you / 原始标记）；这是"确定在叫" */
 function atDirect(msg, content, appId) {
     if (msg?.rawEventType === 'GROUP_AT_MESSAGE_CREATE') {
         return true;
@@ -129,7 +99,7 @@ function atDirect(msg, content, appId) {
     return false;
 }
 
-/** 这条消息 @ 了别人但没 @ 知夏（平台标了 is_you=false 的 mention） */
+/** 这条消息 @ 了别人但没 @ 知夏 */
 function atSomeoneElse(msg) {
     const mentions = Array.isArray(msg?.mentions) ? msg.mentions : [];
     if (mentions.length === 0) {
@@ -139,7 +109,7 @@ function atSomeoneElse(msg) {
     if (flagged) {
         return !mentions.some((m) => m?.is_you === true);
     }
-    return !atDirect(msg, '', '');
+    return true;
 }
 
 function delaySeconds(options) {
@@ -151,11 +121,14 @@ function delaySeconds(options) {
     return min + Math.floor(Math.random() * (max - min + 1));
 }
 
-function planDelay(groupOpenid, options) {
-    const seconds = delaySeconds(options);
-    if (seconds > 0) {
-        pendingDelays.set(`group:${groupOpenid}`, Date.now() + seconds * 1000);
-    }
+/** 记录"这一轮回复的目标发送时间 + 到点时是否要守互聊间隔（回小汐）" */
+function planDelay(groupOpenid, options, fromBot) {
+    const at = Date.now() + delaySeconds(options) * 1000;
+    pendingDelays.set(`group:${groupOpenid}`, {
+        at,
+        cooldownMs: options.replyCooldownSeconds * 1000,
+        botGapMs: fromBot ? options.botCooldownSeconds * 1000 : 0,
+    });
 }
 
 /** 出站清洗：去掉模型偶尔写出的原始 @ 标记（QQ 不渲染，会直接漏成文本） */
@@ -171,63 +144,66 @@ export function sanitizeOutboundText(text) {
         .trim();
 }
 
-/** 出站发第一条群消息前调用：等到"随机延迟"目标时间（生成耗时自动抵扣） */
+/** 群聊「这轮选择不回」：整条只有 [不回] / 【不回】 / [SILENT] / [skip] 等标记 */
+const SILENT_REPLY_RE = /^[\[【(（]\s*(不回|沉默|silent|skip|pass)\s*[\]】)）][。.!！~～\s]*$/i;
+export function isSilentReply(text) {
+    return SILENT_REPLY_RE.test(String(text ?? '').trim());
+}
+
+/**
+ * 出站前调用：等随机延迟 + 6s 最小间隔 + 回小汐的 45s 最小间隔（只推迟发送，不丢消息）；
+ * 生成耗时自动抵扣；回完记下 lastSendAt / lastBotReplySentAt。
+ */
 export async function waitForReplyDelay(target) {
     if (!target || target.scope !== 'group' || !target.targetId) {
         return;
     }
     const key = `group:${target.targetId}`;
-    const deadline = pendingDelays.get(key);
-    if (deadline === undefined) {
-        return;
-    }
+    const entry = pendingDelays.get(key);
     pendingDelays.delete(key);
-    const wait = deadline - Date.now();
-    if (wait > 0) {
+    const state = states.get(target.targetId);
+    const now = Date.now();
+    let deadline = entry?.at ?? 0;
+    if (entry && state) {
+        if (entry.cooldownMs > 0) {
+            deadline = Math.max(deadline, state.lastSendAt + entry.cooldownMs);
+        }
+        if (entry.botGapMs > 0) {
+            deadline = Math.max(deadline, state.lastBotReplySentAt + entry.botGapMs);
+        }
+    }
+    const wait = deadline - now;
+    if (wait > 0 && wait < 120_000) {
         await new Promise((resolve) => setTimeout(resolve, wait));
     }
+    if (state) {
+        state.lastSendAt = Date.now();
+        if (entry && entry.botGapMs > 0) {
+            state.lastBotReplySentAt = state.lastSendAt;
+        }
+    }
 }
 
-/**
- * 私聊回合结束：按概率生成一条去群里的"告状"（引用哥哥私聊原话，最多 36 字）。
- *
- * @returns {{groupOpenid: string, text: string}|undefined}
- */
-export function planPrivateChime(config, openid) {
-    const options = pacingOptions(config);
-    if (!options.enabled || !openid) {
-        return undefined;
+function quotaText(state) {
+    const remaining = Math.max(0, state.hourQuota - state.hourUsed);
+    return `本小时自主额度：已用 ${state.hourUsed}/${state.hourQuota}，还剩 ${remaining} 条（只算你主动找小汐/回小汐/自己开话题；回哥哥不占）`;
+}
+
+function onlineText(state, options) {
+    if (state.lastHumanAt <= 0) {
+        return '哥哥还没在群里出现过（可能不在）';
     }
-    const percent = options.privateChimePercent;
-    if (percent <= 0 || Math.random() * 100 >= percent) {
-        return undefined;
+    const minutes = Math.max(0, Math.floor((Date.now() - state.lastHumanAt) / 60_000));
+    if (options.humanWindowMinutes > 0 && minutes > options.humanWindowMinutes) {
+        return `哥哥已经 ${minutes} 分钟没动静了（可能不在）`;
     }
-    const groupOpenid = options.groupOpenid
+    return `哥哥最近 ${minutes} 分钟前说过话（在线）`;
+}
+
+function groupTarget(config, options) {
+    return options.groupOpenid
         || (Array.isArray(config?.access?.groupAllow) ? config.access.groupAllow[0] : '')
         || '';
-    if (!groupOpenid) {
-        return undefined;
-    }
-    const state = stateFor(groupOpenid, options);
-    if (state.hourUsed >= state.hourQuota) {
-        return undefined;
-    }
-    state.hourUsed++;
-    const record = lastPrivateTexts.get(openid);
-    const excerpt = gossipExcerpt(record?.text ?? '');
-    const template = CHIME_TEMPLATES[Math.floor(Math.random() * CHIME_TEMPLATES.length)];
-    return { groupOpenid, text: template.replace('%O', options.ownerTitle).replace('%s', excerpt) };
-}
-
-function gossipExcerpt(text) {
-    const flat = String(text ?? '')
-        .replace(/\[历史消息[^\]]*\]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-    if (flat === '') {
-        return '（他刚跟我聊了会儿）';
-    }
-    return flat.length <= 36 ? flat : `${flat.slice(0, 36)}…`;
 }
 
 /** 中间件本体：放 contentSanitizer 之后（内容已清洗、@ 标记已剥） */
@@ -245,13 +221,11 @@ export function groupPacing(config) {
                 return;
             }
             const now = Date.now();
-            // 私聊：记录哥哥原话（给"私聊后去群里告状"用）；私聊=你在线，刷新群活跃时间
+            // 私聊：只记"哥哥在私聊里说过话"= 在线（刷新群状态）；私聊消息照常回，不做群聊节奏
             if (msg.kind === 'c2c') {
                 const openid = msg.senderId ?? msg.author?.id;
                 if (openid && !isBotMessage(msg)) {
-                    lastPrivateTexts.set(String(openid), { text: msg.content ?? '', at: now });
-                    const g = options.groupOpenid
-                        || (Array.isArray(config?.access?.groupAllow) ? config.access.groupAllow[0] : '');
+                    const g = groupTarget(config, options);
                     if (g) {
                         stateFor(g, options).lastHumanAt = now;
                     }
@@ -276,88 +250,55 @@ export function groupPacing(config) {
             const bot = isBotMessage(msg);
 
             if (!bot) {
-                // ---------- 哥哥（人类）消息 ----------
+                // ---------- 哥哥（人类）消息：每条都交给 LLM，只喂提示 ----------
                 state.lastHumanAt = now;
+                state.botStreak = 0;
                 const directAt = atDirect(msg, content, appId);
                 const aliasHit = zhixiaNamed(content);
                 const elsewhere = atSomeoneElse(msg);
-
+                let hint;
                 if (directAt) {
-                    // @ 了知夏：确定在叫 → 必回，不受间隔/哈希限制
-                    state.lastHumanReplyAt = now;
-                    planDelay(groupOpenid, options);
-                    passed = true;
-                    await next();
-                    return;
+                    hint = '【提示】他在群里 @ 了你（在叫你）：正常回应他，别只回 [不回]；不要写 @ 或任何 @ 标记。';
+                } else if (aliasHit) {
+                    hint = NAMED_HINT;
+                } else if (elsewhere) {
+                    hint = '【提示】他 @ 了别人（不是叫你）：一般让别人接；你想补一句/冒个泡也行，不想回就只输出 [不回]。';
+                } else {
+                    hint = '【提示】他发了一条群消息：想接就自然接（一次一两句、别刷屏）；不想接/在忙/高冷/觉得小汐接更合适，就只输出 [不回]（不要解释、不要调用工具）。';
                 }
-                if (aliasHit) {
-                    // 名字命中（不是 @）：总是出来，但让 LLM 判断"真叫/只是提到"并决定正常回 or 偷偷冒泡
-                    state.lastHumanReplyAt = now;
-                    planDelay(groupOpenid, options);
-                    msg.content = `${content}\n\n${NAMED_HINT}`;
-                    passed = true;
-                    await next();
-                    return;
+                if (!directAt && !aliasHit && !elsewhere) {
+                    const callChance = options.callSisterChancePercent;
+                    if (callChance > 0 && Math.random() * 100 < callChance) {
+                        hint += '\n【本轮随机】这轮你可以顺口叫上妹妹小汐（直接写「小汐」或「妹妹」，黏一黏她、跟她说两句；不要写 @ 或任何 @ 标记）；不叫也行。';
+                    }
                 }
-                if (elsewhere) {
-                    // @ 了别人（小汐/其他成员）且没提到知夏：不抢答
-                    ctx.stop?.('group-pacing:at-other');
-                    return;
-                }
-                // 普通消息：按消息 id 哈希确定性加入（65% 回 / 35% 高冷·在忙）；小汐保底
-                if (replyRoll(msg.messageId) >= options.joinPercent) {
-                    ctx.stop?.('group-pacing:roll-skip');
-                    return;
-                }
-                const cooldown = options.replyCooldownSeconds;
-                if (cooldown > 0 && state.lastHumanReplyAt > 0 && now - state.lastHumanReplyAt < cooldown * 1000) {
-                    ctx.stop?.('group-pacing:cooldown');
-                    return;
-                }
-                state.lastHumanReplyAt = now;
-                planDelay(groupOpenid, options);
-                // 40% 概率给提示词塞一句"这轮可以顺口叫上妹妹"（直接写名字，不用 @）
-                const callChance = options.callSisterChancePercent;
-                if (callChance > 0 && Math.random() * 100 < callChance) {
-                    msg.content = `${content}\n\n【本轮随机】这轮你可以顺口叫上妹妹小汐（直接写「小汐」或「妹妹」，黏一黏她、跟她说两句；不要写 @ 或任何 @ 标记）；不叫也行。`;
-                }
+                hint += `\n【自主额度】${quotaText(state)}；${onlineText(state, options)}。`;
+                msg.content = `${content}\n\n${hint}`;
+                planDelay(groupOpenid, options, false);
                 passed = true;
                 await next();
                 return;
             }
 
-            // ---------- 小汐（机器人）消息 ----------
-            const humanWindow = options.humanWindowMinutes;
-            if (humanWindow > 0) {
-                if (state.lastHumanAt <= 0 || now - state.lastHumanAt > humanWindow * 60_000) {
-                    ctx.stop?.('group-pacing:quiet');
-                    return;
-                }
+            // ---------- 小汐（机器人）消息：每条也都交给 LLM，只喂提示 ----------
+            // 软预算：交给 LLM 一次扣 1 条（额度 0 时不扣，也不拦消息）
+            if (state.hourUsed < state.hourQuota) {
+                state.hourUsed++;
             }
-            if (state.hourUsed >= state.hourQuota) {
-                ctx.stop?.('group-pacing:quota');
-                return;
-            }
+            state.botStreak = (state.botStreak || 0) + 1;
             const aliasHit = zhixiaNamed(content);
-            // 互聊冷却对"被点名"也生效：两个机器人之间最多 45s 一条，防止没完没了秒回
-            const botCooldown = options.botCooldownSeconds;
-            if (botCooldown > 0 && state.lastBotReplyAt > 0 && now - state.lastBotReplyAt < botCooldown * 1000) {
-                ctx.stop?.('group-pacing:bot-cooldown');
-                return;
-            }
-            if (!aliasHit) {
-                const chance = options.botChancePercent;
-                if (chance <= 0 || Math.random() * 100 >= chance) {
-                    ctx.stop?.('group-pacing:chance');
-                    return;
-                }
-            }
-            state.lastBotReplyAt = now;
-            state.hourUsed++;
-            planDelay(groupOpenid, options);
+            let hint;
             if (aliasHit) {
-                msg.content = `${content}\n\n${NAMED_HINT}`;
+                hint = `${NAMED_HINT}（这条是小汐发来的）`;
+            } else {
+                hint = '【提示】这是小汐发来的消息（不是哥哥）：想回就回；不想回/没话/没必要就只输出 [不回]（不要解释、不要调用工具）。';
             }
+            if (state.botStreak >= 3) {
+                hint += `\n【提醒】你们俩已经连续来回 ${state.botStreak} 条了（哥哥没参与）：除非她明确叫你或有正事，这轮别再回，只输出 [不回]。`;
+            }
+            hint += `\n【自主额度】${quotaText(state)}；${onlineText(state, options)}。额度用完或哥哥不在时，除非小汐叫你/有正事，尽量 [不回]。`;
+            msg.content = `${content}\n\n${hint}`;
+            planDelay(groupOpenid, options, true);
             passed = true;
             await next();
         }

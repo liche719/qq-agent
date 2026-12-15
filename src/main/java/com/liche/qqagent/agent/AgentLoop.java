@@ -995,6 +995,10 @@ public class AgentLoop {
         if (flushed.get() > 0 || text == null || text.length() < 40) {
             return;
         }
+        // 2026-12-16 v7：群聊"选择不回"用 [不回] 标记——已经出现这个标记就别提前发半截（等整条结束再判断）
+        if (SilentReply.looksSilentPrefix(text)) {
+            return;
+        }
         int boundary = -1;
         for (int index = 15; index < text.length(); index++) {
             char ch = text.charAt(index);

@@ -13,20 +13,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * 群聊节奏闸门（2026-12-15 第四版：两个机器人平等、各算各的）。
+ * 群聊节奏状态与「自主额度」（2026-12-16 第七版：回不回交给 LLM，代码不再用概率拦截消息）。
  *
- * <p>规则（都可在设置页调）：
+ * <p>v7 起这里只做三件事：
  * <ul>
- *   <li><b>回机主</b>：不需要 @——@ 或直接叫名字必回（不受间隔/额度限制）；普通消息按
- *       {@code groupReplyCooldownSeconds}（6s）间隔；并有 {@code groupHumanSkipPercent}（默认 10%）概率
- *       这轮"不想回/在忙"；不占自主额度。</li>
- *   <li><b>自己在群里"主动"说话</b>（回另一个机器人的话、私聊后去群里冒泡、以后主动开话题）：
- *       每个整点小时随机额度 {@code [groupHourlyQuotaMin, groupHourlyQuotaMax]}（默认 0~10），
- *       用完就安静到下一个整点；回机器人另有 {@code groupBotChatCooldownSeconds}（45s）冷却、
- *       {@code groupBotChatHumanWindowMinutes}（30 分钟）机主活跃窗口、没被点名时 {@code groupBotChatChancePercent} 概率。</li>
- *   <li>两个机器人**各算各的额度**：笨鱼这份在内存里；姐姐那份由她自己的插件中间件管。</li>
+ *   <li><b>记录活跃时间</b>：哥哥在群里/私聊说过话 → {@link #recordHumanMessage(String)}；</li>
+ *   <li><b>小时自主额度</b>：每个整点小时随机 {@code [groupHourlyQuotaMin, groupHourlyQuotaMax]}（默认 0~10）。
+ *       只用于**主动**找姐姐/回姐姐/自己开话题；回哥哥不占。额度写进提示词交给 LLM 自觉控制（软预算），
+ *       不再因为额度/概率/冷却把消息拦在 LLM 之外——每条消息都会送到 LLM，由她决定回不回（可只输出 {@code [不回]}）；</li>
+ *   <li><b>自己开话题</b>：{@link #tryAcquireProactive(String)} 是硬闸门（安静够久 + 你活跃 + 额度有剩 + 间隔 + 随机）。</li>
  * </ul>
- * 状态放内存：单实例足够；重启后"没有最近的人类消息"→ 机器人互聊默认静默，直到机主再次说话。
+ * 状态放内存：单实例够用；重启后额度重新随机、活跃时间清空（重启后你再说句话就恢复）。
  */
 @Component
 public class GroupChatGovernor {
@@ -44,7 +41,7 @@ public class GroupChatGovernor {
         }
     }
 
-    /** 给提示词用的额度状态：本小时自主发言额度多少、已用多少、还剩多少、离下一个整点还有几分钟 */
+    /** 给提示词用的额度状态：本小时自主额度多少、已用多少、还剩多少、离下一个整点还有几分钟 */
     public record QuotaStatus(int quota, int used, int remaining, int minutesLeft, String hourLabel) {
         public String describe() {
             return hourLabel + " 这小时自主额度：" + used + "/" + quota + " 条已用，还剩 " + remaining
@@ -54,8 +51,6 @@ public class GroupChatGovernor {
 
     private static final class State {
         long lastHumanAt;
-        long lastHumanReplyAt;
-        long lastBotReplyAt;
         long lastProactiveAt;
         String hourKey;
         int hourQuota;
@@ -78,7 +73,7 @@ public class GroupChatGovernor {
         this.random = random == null ? ThreadLocalRandom.current() : random;
     }
 
-    /** 人类在群里发了言：刷新活跃时间 */
+    /** 哥哥在群里/私聊发了言：刷新活跃时间（私聊=在线） */
     public synchronized void recordHumanMessage(String conversationId) {
         if (conversationId == null || conversationId.isBlank()) {
             return;
@@ -87,107 +82,17 @@ public class GroupChatGovernor {
     }
 
     /**
-     * 回哥哥的消息：小汐是**保底**——普通消息一律要回（没有随机不回）；@ 或叫名字必回；
-     * 唯一会"晚一点"的情况是 6s 最小间隔——由 QqChannel 挂起并在间隔到了以后补回（不丢消息）。
-     *
-     * @param direct 是否 @ 了小汐 / 直接叫了她的名字（不受间隔限制）
+     * 一条机器人消息交给了小汐的 LLM：算一次"主动交流"机会，消耗 1 条自主额度（额度为 0 时不扣、也不会拦消息）。
+     * 不管她最后回不回都扣——思考本身占了一次机会；回哥哥不扣。
      */
-    public synchronized Decision tryAcquireHumanReply(String conversationId, boolean direct) {
+    public synchronized void recordBotTurn(String conversationId) {
         if (conversationId == null || conversationId.isBlank()) {
-            return Decision.deny("缺会话");
+            return;
         }
-        long now = System.currentTimeMillis();
-        State state = state(conversationId, now);
-        if (direct) {
-            state.lastHumanReplyAt = now;
-            return Decision.allow();
+        State state = state(conversationId, System.currentTimeMillis());
+        if (state.hourUsed < state.hourQuota) {
+            state.hourUsed++;
         }
-        // 回哥哥的间隔只看"上次回哥哥"——回姐姐的话/冒泡不占也不拖慢回哥哥的节奏
-        int cooldown = settings == null ? 0 : settings.groupReplyCooldownSeconds();
-        if (cooldown > 0 && state.lastHumanReplyAt > 0 && now - state.lastHumanReplyAt < cooldown * 1000L) {
-            long waitSeconds = (cooldown * 1000L - (now - state.lastHumanReplyAt) + 999L) / 1000L;
-            return Decision.deny("离上次回哥哥还差 " + waitSeconds + " 秒（间隔 " + cooldown + " 秒）");
-        }
-        state.lastHumanReplyAt = now;
-        return Decision.allow();
-    }
-
-    /** 离"能回普通消息"还差多少毫秒（0 = 现在就能回）；QqChannel 用它决定挂起还是立即回 */
-    public synchronized long humanCooldownRemainingMillis(String conversationId) {
-        if (conversationId == null || conversationId.isBlank() || settings == null) {
-            return 0L;
-        }
-        int cooldown = settings.groupReplyCooldownSeconds();
-        if (cooldown <= 0) {
-            return 0L;
-        }
-        State state = states.get(conversationId);
-        if (state == null || state.lastHumanReplyAt <= 0) {
-            return 0L;
-        }
-        long remaining = state.lastHumanReplyAt + cooldown * 1000L - System.currentTimeMillis();
-        return Math.max(0L, remaining);
-    }
-
-    /** 要不要回这条**机器人**消息；允许时当场消耗 1 条自主额度。 */
-    public synchronized Decision tryAcquireBotReply(String conversationId, boolean explicitlyAddressed) {
-        if (conversationId == null || conversationId.isBlank()) {
-            return Decision.deny("缺会话");
-        }
-        if (settings == null || !settings.groupReplyBots()) {
-            return Decision.deny("未开启接机器人消息（groupReplyBots=false）");
-        }
-        long now = System.currentTimeMillis();
-        State state = state(conversationId, now);
-        int humanWindow = settings.groupBotChatHumanWindowMinutes();
-        if (humanWindow > 0) {
-            if (state.lastHumanAt <= 0) {
-                return Decision.deny("机主最近没在群里说话，机器人不互聊");
-            }
-            long idleMinutes = (now - state.lastHumanAt) / 60_000L;
-            if (idleMinutes > humanWindow) {
-                return Decision.deny("机主已经 " + idleMinutes + " 分钟没在群里说话，机器人自动静默");
-            }
-        }
-        int cooldownSeconds = settings.groupBotChatCooldownSeconds();
-        if (cooldownSeconds > 0 && state.lastBotReplyAt > 0
-                && now - state.lastBotReplyAt < cooldownSeconds * 1000L) {
-            return Decision.deny("离上次回机器人还不到 " + cooldownSeconds + " 秒");
-        }
-        if (state.hourUsed >= state.hourQuota) {
-            return Decision.deny("本小时自主额度用完了（" + state.hourUsed + "/" + state.hourQuota + "）");
-        }
-        if (!explicitlyAddressed) {
-            int chance = settings.groupBotChatChancePercent();
-            if (chance <= 0) {
-                return Decision.deny("没被点名，不接话（概率 0%）");
-            }
-            if (random.nextInt(100) >= chance) {
-                return Decision.deny("没被点名，这次随机没命中（" + chance + "%）");
-            }
-        }
-        state.lastBotReplyAt = now;
-        state.hourUsed++;
-        log.info("[群聊闸门] 允许回机器人 conv={} mentioned={} 本小时自主={}/{}",
-                conversationId, explicitlyAddressed, state.hourUsed, state.hourQuota);
-        return Decision.allow();
-    }
-
-    /**
-     * 自主发言（私聊后去群里冒泡等）：消耗 1 条当小时自主额度，不要求机主最近在群里说话
-     * （他正在私聊就是在线）。
-     */
-    public synchronized Decision tryAcquireAutonomous(String conversationId) {
-        if (conversationId == null || conversationId.isBlank()) {
-            return Decision.deny("缺会话");
-        }
-        long now = System.currentTimeMillis();
-        State state = state(conversationId, now);
-        if (state.hourUsed >= state.hourQuota) {
-            return Decision.deny("本小时自主额度用完了（" + state.hourUsed + "/" + state.hourQuota + "）");
-        }
-        state.hourUsed++;
-        return Decision.allow();
     }
 
     /**

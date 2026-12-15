@@ -31,6 +31,7 @@ public final class ToolCatalog {
             Map.entry("MediaMemoryTool", "媒体记忆"),
             Map.entry("MemoryFactTool", "记忆事实"),
             Map.entry("ConversationSearchTool", "聊天记录"),
+            Map.entry("ChatBridgeTool", "聊天记录"),
             Map.entry("ReminderTool", "提醒"),
             Map.entry("BackgroundTaskTool", "后台任务"),
             // 以下默认不常驻，需要时再解锁
