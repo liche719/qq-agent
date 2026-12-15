@@ -141,7 +141,7 @@ def main():
         anchor = 'import { parseEvent, extractTurnError, } from "./events.js";\n'
         if anchor not in text:
             raise SystemExit('outbound.js 导入锚点没找到，未修改。')
-        text = text.replace(anchor, anchor + 'import { waitForReplyDelay, planPrivateChime } from "../gateway/group-pacing.js"; // LOCAL-PATCH: group-pacing\n', 1)
+        text = text.replace(anchor, anchor + 'import { waitForReplyDelay, planPrivateChime, sanitizeOutboundText } from "../gateway/group-pacing.js"; // LOCAL-PATCH: group-pacing\n', 1)
 
         anchor2 = """    async send(target, text, tag) {
         const chunks = chunkMarkdownText(text, this.config.textChunkLimit);
@@ -156,6 +156,8 @@ def main():
             }
             catch { /* 延迟失败不影响发送 */ }
         }
+        // LOCAL-PATCH: group-pacing —— 清掉模型偶尔写出的 <qqbot-at-user .../> / <@...> 原始标记
+        text = sanitizeOutboundText(text);
         const chunks = chunkMarkdownText(text, this.config.textChunkLimit);
 """, 1)
 

@@ -931,13 +931,18 @@ public class AgentOrchestrator {
             }
             String currentText = batch.historyContent();
             String owner = agentSettingsService.ownerTitle();
-            boolean userCallsSister = currentText != null
-                    && (currentText.contains("知夏") || currentText.contains("小夏")
-                    || java.util.regex.Pattern.compile("(?<![我你他她])姐姐").matcher(currentText).find());
+            // 名字命中（同音/错字/妹妹等只代表"可能提到我"；真叫还是只是提到，由 LLM 判断后决定怎么回）
+            boolean xiaoxiNamed = GroupNames.xiaoxiNamed(currentText);
+            boolean userCallsSister = GroupNames.zhixiaNamed(currentText);
             String hint = null;
-            if (userCallsSister) {
-                hint = "【本轮提醒】" + owner + "提到了姐姐（或像是在叫姐姐）：姐姐也能收到这条消息；"
-                        + "你可以黏一句「姐姐」或附和/撒娇，但别替她全答了（直接写「姐姐」，不要写 @ 或任何 @ 标记）。";
+            if (xiaoxiNamed) {
+                hint = "【提示】这条消息里出现了你的名字（或很像你名字的说法——可能是叫你，也可能只是提到你、跟别人聊到你、"
+                        + "或打错成同音词）：如果是在叫你，就正常回应；如果只是提到你，就像偷偷冒个泡那样轻轻探个头"
+                        + "（一两句、低存在感、别抢话、别打断他们聊天）；不用问「你叫我吗」。"
+                        + (userCallsSister ? "（消息里也提到了姐姐知夏：姐姐自己也会看到，不用替她答。）" : "");
+            } else if (userCallsSister) {
+                hint = "【提示】这条更像是在叫姐姐知夏（或跟她说话）：你可以黏一句「姐姐」或附和，"
+                        + "别抢答、别替姐姐答（直接写「姐姐」，不要写 @ 或任何 @ 标记）。";
             } else if (groupChatGovernor != null) {
                 int chance = agentSettingsService.groupSisterCallChancePercent();
                 if (chance > 0 && java.util.concurrent.ThreadLocalRandom.current().nextInt(100) < chance) {

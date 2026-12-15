@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.liche.qqagent.agent.AgentOrchestrator;
 import com.liche.qqagent.agent.ChoicePromptService;
+import com.liche.qqagent.agent.GroupNames;
 import com.liche.qqagent.agent.StreamReplySink;
 import com.liche.qqagent.channel.InboundMessage;
 import com.liche.qqagent.channel.InboundAttachment;
@@ -912,8 +913,8 @@ public class QqChannel implements ChatChannel {
             groupHistoryStore.record(conversationId, message.messageId(), speaker, content, message.bot());
         }
         learnSelfMemberFromMentions(data, conversationId);
-        boolean namedSelf = content.contains("小汐") || content.contains("知汐") || content.contains("笨鱼")
-                || (message.bot() && content.contains("妹妹"));
+        // 名字命中（含同音/错字/妹妹等；只代表"可能提到了我"，是否真叫由 LLM 判断）
+        boolean namedSelf = GroupNames.xiaoxiNamed(content);
         boolean mentioned = atEvent || mentionsSelf(data, conversationId)
                 || (message.bot() && namedSelf);
         boolean requireMention = agentSettingsService != null
@@ -2202,19 +2203,25 @@ public class QqChannel implements ChatChannel {
     }
 
     /**
-     * 2026-12-15：两个机器人现在都能收到群里全部消息（姐姐不再靠 @ 触发），所以不需要把 @姐姐 转成提及；
-     * 模型偶尔写出 @姐姐/@小汐 这类文本时，把 @ 去掉变成普通称呼，避免出现原始 @ 标记。
+     * 2026-12-16：两个人都能收到群里全部消息，不需要平台 @ 提及；模型偶尔写出 @姐姐/@小汐 或原始
+     * {@code <qqbot-at-user .../>} / {@code <@...>} 标记时，统一去掉 @ 变成普通称呼/清掉标签，避免把原始标记发到群里
+     * （此前 v3 的「@姐姐 → 官方提及」在 QQ 里没被渲染，直接把 `<qqbot-at-user .../>` 文本漏出去了）。
      */
     private String localizeGroupMentions(String conversationId, String text) {
         if (text == null || text.isBlank() || !QqMessages.isGroup(conversationId)) {
             return text;
         }
-        return text.replace("@姐姐", "姐姐").replace("＠姐姐", "姐姐")
+        String cleaned = text
+                .replaceAll("<qqbot-at-user[^>]*>", " ")
+                .replaceAll("<@!?[^>]+>", " ")
+                .replace("@姐姐", "姐姐").replace("＠姐姐", "姐姐")
                 .replace("@妹妹", "妹妹").replace("＠妹妹", "妹妹")
                 .replace("@小汐", "小汐").replace("＠小汐", "小汐")
                 .replace("@知汐", "知汐").replace("＠知汐", "知汐")
                 .replace("@知夏", "知夏").replace("＠知夏", "知夏")
                 .replace("@笨鱼", "小汐").replace("＠笨鱼", "小汐");
+        cleaned = cleaned.replaceAll("[ \\t]{2,}", " ").replaceAll(" *\\n *", "\n").trim();
+        return cleaned.isBlank() ? "…" : cleaned;
     }
 
     private void rememberBotMessageId(String userId, String response) {
