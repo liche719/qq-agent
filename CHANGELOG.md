@@ -13,6 +13,25 @@
 
 ## 2026-12-15
 
+### 设置页重做 + 人设合并 + 群聊机器人互聊治理 + 两姐妹人格/提示词
+- **前端**：新增手写 `SettingsPanel.vue`（6 组卡片：人设与提示词 / 群聊行为 / 机器人互聊 / 回复体验 /
+  访问白名单 / 记忆周报；开关、分段、数字、文本域；只提交改动字段；单字段与整组恢复默认；
+  底部浮动保存条；移动端与明暗主题适配）；`registry.js` 注册 `settings`，`/panels` 改为 `core settings`
+- **后端人设合并**：新增设置项 `persona`（人设 = 私聊提示词；机主优先用设置，群聊借用机主身份同样生效；
+  `/set-prompt` 同步写设置）；移除独立 `directPrompt`
+- **群聊机器人互聊闸门**（`GroupChatGovernor`）：`groupReplyBots` 开关 + 冷却秒数(45) +
+  机主说话后最多连回(2) + 每日上限(24) + 机主活跃窗口分钟(30) + 未点名接话概率%(50)；
+  机主离线超窗/连回用尽自动静默；重启默认静默直到机主再说话；`QqChannel` 识别自己消息回显防自聊，
+  群聊回复里的 `@姐姐` 转成对姐姐的提及标记（`sisterBotAppId`）
+- **提示词**：笨鱼人设（蓝色小鲸鱼少女、小小一只、天真软糯、嘴硬觉得自己不傻、对熟人带点小腹黑、
+  姐姐是成熟稳重偶尔不稳重的大学生姐姐）与群聊规则；姐姐插件 `cordis.patch.yml` 备份后改
+  `requireMention: true`，并把姐姐人设与群聊规则写入 `groupPrompt` / `directPrompt`
+  （备份：`cordis.patch.yml.bak-20261215-185004`）
+- 生产配置（部署后经 `/api/admin/settings` 写入）：笨鱼 `persona` / `groupPrompt` /
+  `sisterBotAppId=1906715183` / 互聊参数 / 群白名单；姐姐只在被 @/被叫时说话
+- 测试：后端全量 602 通过（2 skipped）；前端 Playwright 本地回归 109 项通过
+- **提交** `1c82d6d`（后端）+ `f5d0f4a`（前端）
+
 ### 收尾上一轮遗留项（B站/搜索/抽帧）
 - 抽帧联系表帧范围按真实分组（`VideoFrameService.tilesPerSheet()=12`），不再 `ceil` 反推
 - `DeepSeekSearchClient` 新增 `searchWithOutcome` 区分失败与空结果；`BiliDigTool` 搜索接口失败不再说“没找到”；
