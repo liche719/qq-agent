@@ -47,11 +47,14 @@ class AgentSettingsServiceTest {
         assertEquals("", settings.sisterBotAppId());
         assertFalse(settings.groupReplyBots());
         assertEquals(6, settings.groupReplyCooldownSeconds());
-        assertEquals(6, settings.groupMaxRepliesPerMinute());
-        assertEquals(90, settings.sisterInviteCooldownSeconds());
+        assertEquals(0, settings.groupHourlyQuotaMin());
+        assertEquals(10, settings.groupHourlyQuotaMax());
+        assertEquals(2, settings.groupReplyDelayMinSeconds());
+        assertEquals(10, settings.groupReplyDelayMaxSeconds());
+        assertEquals(45, settings.sisterInviteCooldownSeconds());
+        assertEquals(40, settings.sisterInviteChancePercent());
+        assertEquals(30, settings.groupPrivateChimePercent());
         assertEquals(45, settings.groupBotChatCooldownSeconds());
-        assertEquals(2, settings.groupBotChatMaxChain());
-        assertEquals(24, settings.groupBotChatDailyLimit());
         assertEquals(30, settings.groupBotChatHumanWindowMinutes());
         assertEquals(50, settings.groupBotChatChancePercent());
         assertFalse(settings.toolProgressEnabled());
@@ -174,17 +177,20 @@ class AgentSettingsServiceTest {
         settings.update(Map.of("messageHandlingMode", "插话"));
         assertEquals("interrupt", settings.messageHandlingMode());
 
-        settings.update(Map.of("groupBotChatMaxChain", 99, "groupBotChatChancePercent", 300,
+        settings.update(Map.of("groupBotChatChancePercent", 300,
                 "groupBotChatCooldownSeconds", -1, "groupBotChatHumanWindowMinutes", 99999,
-                "groupReplyCooldownSeconds", 999, "groupMaxRepliesPerMinute", 999,
-                "sisterInviteCooldownSeconds", 99999));
-        assertEquals(10, settings.groupBotChatMaxChain());
+                "groupReplyCooldownSeconds", 999, "groupHourlyQuotaMax", 99,
+                "groupReplyDelayMaxSeconds", 999, "sisterInviteCooldownSeconds", 99999,
+                "sisterInviteChancePercent", 300, "groupPrivateChimePercent", 300));
         assertEquals(100, settings.groupBotChatChancePercent());
         assertEquals(0, settings.groupBotChatCooldownSeconds());
         assertEquals(1440, settings.groupBotChatHumanWindowMinutes());
         assertEquals(120, settings.groupReplyCooldownSeconds());
-        assertEquals(60, settings.groupMaxRepliesPerMinute());
+        assertEquals(20, settings.groupHourlyQuotaMax());
+        assertEquals(60, settings.groupReplyDelayMaxSeconds());
         assertEquals(1800, settings.sisterInviteCooldownSeconds());
+        assertEquals(100, settings.sisterInviteChancePercent());
+        assertEquals(100, settings.groupPrivateChimePercent());
     }
 
     @Test
@@ -242,5 +248,20 @@ class AgentSettingsServiceTest {
         assertTrue(settings.groupRequireMention(), "开关留空=恢复默认");
         assertEquals(10, settings.groupHistoryLimit(), "数字留空=恢复默认");
         assertEquals("interrupt", settings.messageHandlingMode(), "下拉留空=恢复默认");
+    }
+
+    @Test
+    void quotaAndDelayRangesStayOrdered() {
+        AgentSettingRepository repository = mock(AgentSettingRepository.class);
+        when(repository.findAll()).thenReturn(List.of());
+        when(repository.save(any(AgentSetting.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        AgentSettingsService settings = service(repository);
+
+        settings.update(Map.of("groupHourlyQuotaMin", 8, "groupHourlyQuotaMax", 3,
+                "groupReplyDelayMinSeconds", 12, "groupReplyDelayMaxSeconds", 5));
+        assertEquals(8, settings.groupHourlyQuotaMin());
+        assertEquals(8, settings.groupHourlyQuotaMax(), "上限小于下限时按上限=下限处理");
+        assertEquals(12, settings.groupReplyDelayMinSeconds());
+        assertEquals(12, settings.groupReplyDelayMaxSeconds(), "上限小于下限时按上限=下限处理");
     }
 }

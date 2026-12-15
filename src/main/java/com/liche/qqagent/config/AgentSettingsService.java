@@ -44,15 +44,18 @@ public class AgentSettingsService {
     public static final String KEY_SISTER_BOT_APP_ID = "sisterBotAppId";
     public static final String KEY_GROUP_REPLY_BOTS = "groupReplyBots";
     public static final String KEY_GROUP_BOT_COOLDOWN = "groupBotChatCooldownSeconds";
-    public static final String KEY_GROUP_BOT_MAX_CHAIN = "groupBotChatMaxChain";
-    public static final String KEY_GROUP_BOT_DAILY_LIMIT = "groupBotChatDailyLimit";
     public static final String KEY_GROUP_BOT_HUMAN_WINDOW = "groupBotChatHumanWindowMinutes";
     public static final String KEY_GROUP_BOT_CHANCE = "groupBotChatChancePercent";
     /** 内部自动学习项（不在设置页暴露）：姐姐在群里的 member_openid，用于把 @姐姐 转成 QQ 官方提及 */
     public static final String KEY_SISTER_MEMBER_OPENID = "sisterMemberOpenid";
     public static final String KEY_GROUP_REPLY_COOLDOWN = "groupReplyCooldownSeconds";
-    public static final String KEY_GROUP_MAX_REPLIES_PER_MINUTE = "groupMaxRepliesPerMinute";
+    public static final String KEY_GROUP_HOURLY_QUOTA_MIN = "groupHourlyQuotaMin";
+    public static final String KEY_GROUP_HOURLY_QUOTA_MAX = "groupHourlyQuotaMax";
+    public static final String KEY_GROUP_REPLY_DELAY_MIN = "groupReplyDelayMinSeconds";
+    public static final String KEY_GROUP_REPLY_DELAY_MAX = "groupReplyDelayMaxSeconds";
     public static final String KEY_SISTER_INVITE_COOLDOWN = "sisterInviteCooldownSeconds";
+    public static final String KEY_SISTER_INVITE_CHANCE = "sisterInviteChancePercent";
+    public static final String KEY_GROUP_PRIVATE_CHIME = "groupPrivateChimePercent";
 
     public static final String MODE_INTERRUPT = "interrupt";
     public static final String MODE_QUEUE = "queue";
@@ -65,13 +68,16 @@ public class AgentSettingsService {
 
     private static final boolean DEFAULT_GROUP_REPLY_BOTS = false;
     private static final int DEFAULT_GROUP_BOT_COOLDOWN = 45;
-    private static final int DEFAULT_GROUP_BOT_MAX_CHAIN = 2;
-    private static final int DEFAULT_GROUP_BOT_DAILY_LIMIT = 24;
     private static final int DEFAULT_GROUP_BOT_HUMAN_WINDOW = 30;
     private static final int DEFAULT_GROUP_BOT_CHANCE = 50;
     private static final int DEFAULT_GROUP_REPLY_COOLDOWN = 6;
-    private static final int DEFAULT_GROUP_MAX_REPLIES_PER_MINUTE = 6;
-    private static final int DEFAULT_SISTER_INVITE_COOLDOWN = 90;
+    private static final int DEFAULT_GROUP_HOURLY_QUOTA_MIN = 0;
+    private static final int DEFAULT_GROUP_HOURLY_QUOTA_MAX = 10;
+    private static final int DEFAULT_GROUP_REPLY_DELAY_MIN = 2;
+    private static final int DEFAULT_GROUP_REPLY_DELAY_MAX = 10;
+    private static final int DEFAULT_SISTER_INVITE_COOLDOWN = 45;
+    private static final int DEFAULT_SISTER_INVITE_CHANCE = 40;
+    private static final int DEFAULT_GROUP_PRIVATE_CHIME = 30;
 
     private static final Set<String> KNOWN_KEYS = Set.of(
             KEY_PERSONA, KEY_GROUP_PROMPT, KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER,
@@ -79,9 +85,10 @@ public class AgentSettingsService {
             KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS,
             KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED,
             KEY_SISTER_BOT_APP_ID, KEY_GROUP_REPLY_BOTS, KEY_GROUP_BOT_COOLDOWN,
-            KEY_GROUP_BOT_MAX_CHAIN, KEY_GROUP_BOT_DAILY_LIMIT, KEY_GROUP_BOT_HUMAN_WINDOW,
-            KEY_GROUP_BOT_CHANCE, KEY_SISTER_MEMBER_OPENID,
-            KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_MAX_REPLIES_PER_MINUTE, KEY_SISTER_INVITE_COOLDOWN);
+            KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE, KEY_SISTER_MEMBER_OPENID,
+            KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX,
+            KEY_GROUP_REPLY_DELAY_MIN, KEY_GROUP_REPLY_DELAY_MAX,
+            KEY_SISTER_INVITE_COOLDOWN, KEY_SISTER_INVITE_CHANCE, KEY_GROUP_PRIVATE_CHIME);
 
     private final AgentSettingRepository repository;
     private final ZoneId zone;
@@ -206,9 +213,26 @@ public class AgentSettingsService {
         return intValue(KEY_GROUP_REPLY_COOLDOWN, DEFAULT_GROUP_REPLY_COOLDOWN, 0, 120);
     }
 
-    /** 群里每分钟最多回几条（人类消息 + 机器人消息合计）；0 = 不限 */
-    public int groupMaxRepliesPerMinute() {
-        return intValue(KEY_GROUP_MAX_REPLIES_PER_MINUTE, DEFAULT_GROUP_MAX_REPLIES_PER_MINUTE, 0, 60);
+    /** 每个整点小时的随机额度下限（含） */
+    public int groupHourlyQuotaMin() {
+        return intValue(KEY_GROUP_HOURLY_QUOTA_MIN, DEFAULT_GROUP_HOURLY_QUOTA_MIN, 0, 20);
+    }
+
+    /** 每个整点小时的随机额度上限（含）；随机值在 [min, max] 之间，至少 0 条、最多 10 条（默认 0~10） */
+    public int groupHourlyQuotaMax() {
+        int min = groupHourlyQuotaMin();
+        return Math.max(min, intValue(KEY_GROUP_HOURLY_QUOTA_MAX, DEFAULT_GROUP_HOURLY_QUOTA_MAX, 0, 20));
+    }
+
+    /** 回复前随机等待的下限（秒）：从触发消息到达开始算，凑够随机目标再发，制造真人感 */
+    public int groupReplyDelayMinSeconds() {
+        return intValue(KEY_GROUP_REPLY_DELAY_MIN, DEFAULT_GROUP_REPLY_DELAY_MIN, 0, 30);
+    }
+
+    /** 回复前随机等待的上限（秒）；0~0 = 不延迟 */
+    public int groupReplyDelayMaxSeconds() {
+        int min = groupReplyDelayMinSeconds();
+        return Math.max(min, intValue(KEY_GROUP_REPLY_DELAY_MAX, DEFAULT_GROUP_REPLY_DELAY_MAX, 0, 60));
     }
 
     /** 两次叫姐姐（@姐姐 把话递给她）的最小间隔（秒）；0 = 不限 */
@@ -216,22 +240,23 @@ public class AgentSettingsService {
         return intValue(KEY_SISTER_INVITE_COOLDOWN, DEFAULT_SISTER_INVITE_COOLDOWN, 0, 1800);
     }
 
-    /** 是否允许接另一个机器人的消息（受下方冷却/连回/每日/活跃窗口约束） */
+    /** 笨鱼每次群聊回复随机叫姐姐的概率（%）；0 = 只在机主叫姐姐时叫；默认 40 */
+    public int sisterInviteChancePercent() {
+        return intValue(KEY_SISTER_INVITE_CHANCE, DEFAULT_SISTER_INVITE_CHANCE, 0, 100);
+    }
+
+    /** 机主私聊后，笨鱼随机到群里冒泡的概率（%）；0 = 关闭；默认 30 */
+    public int groupPrivateChimePercent() {
+        return intValue(KEY_GROUP_PRIVATE_CHIME, DEFAULT_GROUP_PRIVATE_CHIME, 0, 100);
+    }
+
+    /** 是否允许接另一个机器人的消息（受下方冷却/在线窗口约束） */
     public boolean groupReplyBots() {
         return bool(KEY_GROUP_REPLY_BOTS, DEFAULT_GROUP_REPLY_BOTS);
     }
 
     public int groupBotChatCooldownSeconds() {
         return intValue(KEY_GROUP_BOT_COOLDOWN, DEFAULT_GROUP_BOT_COOLDOWN, 0, 600);
-    }
-
-    public int groupBotChatMaxChain() {
-        return intValue(KEY_GROUP_BOT_MAX_CHAIN, DEFAULT_GROUP_BOT_MAX_CHAIN, 1, 10);
-    }
-
-    /** 0 = 不限 */
-    public int groupBotChatDailyLimit() {
-        return intValue(KEY_GROUP_BOT_DAILY_LIMIT, DEFAULT_GROUP_BOT_DAILY_LIMIT, 0, 200);
     }
 
     /** 0 = 不限 */
@@ -305,12 +330,13 @@ public class AgentSettingsService {
                 KEY_PERSONA, KEY_GROUP_PROMPT,
                 KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER, KEY_GROUP_HISTORY_LIMIT,
                 KEY_MESSAGE_HANDLING_MODE,
-                KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_MAX_REPLIES_PER_MINUTE,
+                KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX,
+                KEY_GROUP_REPLY_DELAY_MIN, KEY_GROUP_REPLY_DELAY_MAX,
                 KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED, KEY_TOOL_PROGRESS_ENABLED,
                 KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS,
-                KEY_SISTER_BOT_APP_ID, KEY_GROUP_REPLY_BOTS, KEY_SISTER_INVITE_COOLDOWN, KEY_GROUP_BOT_COOLDOWN,
-                KEY_GROUP_BOT_MAX_CHAIN, KEY_GROUP_BOT_DAILY_LIMIT, KEY_GROUP_BOT_HUMAN_WINDOW,
-                KEY_GROUP_BOT_CHANCE};
+                KEY_SISTER_BOT_APP_ID, KEY_GROUP_REPLY_BOTS, KEY_SISTER_INVITE_COOLDOWN,
+                KEY_SISTER_INVITE_CHANCE, KEY_GROUP_BOT_COOLDOWN,
+                KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE, KEY_GROUP_PRIVATE_CHIME};
         for (String key : keys) {
             items.add(item(key));
         }
@@ -368,14 +394,41 @@ public class AgentSettingsService {
                 item.put("value", groupReplyCooldownSeconds());
                 item.put("defaultValue", DEFAULT_GROUP_REPLY_COOLDOWN);
             }
-            case KEY_GROUP_MAX_REPLIES_PER_MINUTE -> {
-                item.put("label", "每分钟最多回复几条");
+            case KEY_GROUP_HOURLY_QUOTA_MIN -> {
+                item.put("label", "每小时随机额度·最少");
                 item.put("type", "number");
-                item.put("description", "笨鱼在群里每分钟最多回几条（人类+机器人合计）；默认 6，0=不限");
+                item.put("description", "每个整点小时随机给一个群聊额度（笨鱼发言 + 叫姐姐合计）；这里是最少几条，默认 0（遇到 0 的整点她们就不主动说话，@ 仍会回）");
+                item.put("min", 0);
+                item.put("max", 20);
+                item.put("value", groupHourlyQuotaMin());
+                item.put("defaultValue", DEFAULT_GROUP_HOURLY_QUOTA_MIN);
+            }
+            case KEY_GROUP_HOURLY_QUOTA_MAX -> {
+                item.put("label", "每小时随机额度·最多");
+                item.put("type", "number");
+                item.put("description", "每个整点小时随机额度的上限；默认 10。整点重新随机，笨鱼会知道自己还剩几条、离整点还有多久");
+                item.put("min", 0);
+                item.put("max", 20);
+                item.put("value", groupHourlyQuotaMax());
+                item.put("defaultValue", DEFAULT_GROUP_HOURLY_QUOTA_MAX);
+            }
+            case KEY_GROUP_REPLY_DELAY_MIN -> {
+                item.put("label", "回复随机延迟·最少");
+                item.put("type", "number");
+                item.put("description", "群里回复前随机等几秒再发（从你的消息到达开始算）；默认最少 2 秒，制造真人感");
+                item.put("min", 0);
+                item.put("max", 30);
+                item.put("value", groupReplyDelayMinSeconds());
+                item.put("defaultValue", DEFAULT_GROUP_REPLY_DELAY_MIN);
+            }
+            case KEY_GROUP_REPLY_DELAY_MAX -> {
+                item.put("label", "回复随机延迟·最多");
+                item.put("type", "number");
+                item.put("description", "群里回复前随机等待的上限；默认 10 秒。实际等待 = 随机值减去生成已花的时间（生成慢就不额外等）");
                 item.put("min", 0);
                 item.put("max", 60);
-                item.put("value", groupMaxRepliesPerMinute());
-                item.put("defaultValue", DEFAULT_GROUP_MAX_REPLIES_PER_MINUTE);
+                item.put("value", groupReplyDelayMaxSeconds());
+                item.put("defaultValue", DEFAULT_GROUP_REPLY_DELAY_MAX);
             }
             case KEY_GROUP_AS_OWNER -> {
                 item.put("label", "群聊沿用主人设与记忆");
@@ -473,23 +526,23 @@ public class AgentSettingsService {
                 item.put("value", groupBotChatCooldownSeconds());
                 item.put("defaultValue", DEFAULT_GROUP_BOT_COOLDOWN);
             }
-            case KEY_GROUP_BOT_MAX_CHAIN -> {
-                item.put("label", "机主说话后最多连续回机器人几次");
+            case KEY_SISTER_INVITE_CHANCE -> {
+                item.put("label", "随机叫姐姐的概率（%）");
                 item.put("type", "number");
-                item.put("description", "防无限循环：机主最近一条消息之后，机器人之间最多来回这么多次；默认 2");
-                item.put("min", 1);
-                item.put("max", 10);
-                item.put("value", groupBotChatMaxChain());
-                item.put("defaultValue", DEFAULT_GROUP_BOT_MAX_CHAIN);
-            }
-            case KEY_GROUP_BOT_DAILY_LIMIT -> {
-                item.put("label", "每天最多回机器人几次");
-                item.put("type", "number");
-                item.put("description", "0=不限；默认 24，防止一整天没人在也烧额度");
+                item.put("description", "笨鱼每次群聊回复时，大约有这么多概率顺手用 @姐姐 把话递给她（受叫姐姐冷却与每小时额度约束）；机主叫姐姐时必定递；默认 40");
                 item.put("min", 0);
-                item.put("max", 200);
-                item.put("value", groupBotChatDailyLimit());
-                item.put("defaultValue", DEFAULT_GROUP_BOT_DAILY_LIMIT);
+                item.put("max", 100);
+                item.put("value", sisterInviteChancePercent());
+                item.put("defaultValue", DEFAULT_SISTER_INVITE_CHANCE);
+            }
+            case KEY_GROUP_PRIVATE_CHIME -> {
+                item.put("label", "私聊后去群里冒泡的概率（%）");
+                item.put("type", "number");
+                item.put("description", "机主私聊笨鱼后，笨鱼随机到群里发一句（内容由代码从模板里挑，不会泄露私聊内容；消耗当小时额度）；默认 30，0=关闭");
+                item.put("min", 0);
+                item.put("max", 100);
+                item.put("value", groupPrivateChimePercent());
+                item.put("defaultValue", DEFAULT_GROUP_PRIVATE_CHIME);
             }
             case KEY_GROUP_BOT_HUMAN_WINDOW -> {
                 item.put("label", "机主活跃窗口（分钟）");
@@ -551,9 +604,10 @@ public class AgentSettingsService {
                 }
                 return String.valueOf(clampHistoryLimit(parseInt(value)));
             }
-            case KEY_GROUP_BOT_COOLDOWN, KEY_GROUP_BOT_MAX_CHAIN, KEY_GROUP_BOT_DAILY_LIMIT,
-                    KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE,
-                    KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_MAX_REPLIES_PER_MINUTE, KEY_SISTER_INVITE_COOLDOWN -> {
+            case KEY_GROUP_BOT_COOLDOWN, KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE,
+                    KEY_GROUP_REPLY_COOLDOWN, KEY_SISTER_INVITE_COOLDOWN, KEY_SISTER_INVITE_CHANCE,
+                    KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX,
+                    KEY_GROUP_REPLY_DELAY_MIN, KEY_GROUP_REPLY_DELAY_MAX, KEY_GROUP_PRIVATE_CHIME -> {
                 if (value instanceof String text && text.isBlank()) {
                     return null;
                 }
@@ -562,12 +616,13 @@ public class AgentSettingsService {
                 int max;
                 switch (key) {
                     case KEY_GROUP_BOT_COOLDOWN -> { min = 0; max = 600; }
-                    case KEY_GROUP_BOT_MAX_CHAIN -> { min = 1; max = 10; }
-                    case KEY_GROUP_BOT_DAILY_LIMIT -> { min = 0; max = 200; }
                     case KEY_GROUP_BOT_HUMAN_WINDOW -> { min = 0; max = 1440; }
                     case KEY_GROUP_REPLY_COOLDOWN -> { min = 0; max = 120; }
-                    case KEY_GROUP_MAX_REPLIES_PER_MINUTE -> { min = 0; max = 60; }
                     case KEY_SISTER_INVITE_COOLDOWN -> { min = 0; max = 1800; }
+                    case KEY_SISTER_INVITE_CHANCE -> { min = 0; max = 100; }
+                    case KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX -> { min = 0; max = 20; }
+                    case KEY_GROUP_REPLY_DELAY_MIN -> { min = 0; max = 30; }
+                    case KEY_GROUP_REPLY_DELAY_MAX -> { min = 0; max = 60; }
                     default -> { min = 0; max = 100; }
                 }
                 return String.valueOf(Math.max(min, Math.min(max, parsed)));

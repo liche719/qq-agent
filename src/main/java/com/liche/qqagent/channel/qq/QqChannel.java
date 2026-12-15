@@ -238,6 +238,10 @@ public class QqChannel implements ChatChannel {
     private final ConcurrentMap<String, String> sisterMemberOpenids = new ConcurrentHashMap<>();
     /** 群会话 → 已知人类成员的 member_openid（@ 排除法用：不是姐姐、不是人类，才是笨鱼） */
     private final ConcurrentMap<String, java.util.Set<String>> humanMemberOpenids = new ConcurrentHashMap<>();
+    /** 群会话 → 本轮触发消息到达时间：用于"随机 2~10 秒内回复"的真人感延迟（只对第一条发出的消息生效） */
+    private final ConcurrentMap<String, Long> groupTurnStartedAt = new ConcurrentHashMap<>();
+    /** 最近一个群会话：机主私聊后冒泡的兜底目标（设置里没填群白名单时用） */
+    private volatile String lastGroupConversationId;
     /** conversationId + msgId -> 接收时间，用于指定消息的被动回复窗口判断。 */
     /** userId -> 输入状态续期任务 */
     private final ConcurrentMap<String, ScheduledFuture<?>> typingTasks = new ConcurrentHashMap<>();
@@ -936,9 +940,10 @@ public class QqChannel implements ChatChannel {
             } else if (!mentioned && requireMention) {
                 addressed = false;
             } else if (groupChatGovernor != null) {
-                // 动态节奏：普通消息受冷却/每分钟上限约束；被 @ 点名直接放行
+                // 动态节奏：普通消息受冷却/每小时额度约束；被 @ 或直接叫名字（「笨鱼」「姐姐」）算点名，直接放行
+                boolean calledByName = content.contains("笨鱼") || content.contains("姐姐");
                 com.liche.qqagent.agent.GroupChatGovernor.Decision decision =
-                        groupChatGovernor.tryAcquireHumanReply(conversationId, mentioned);
+                        groupChatGovernor.tryAcquireHumanReply(conversationId, mentioned || calledByName);
                 addressed = decision.allowed();
                 if (!addressed) {
                     log.info("[qq] group human msg paced out group={} member={} mentioned={} reason={} content={}",
@@ -997,6 +1002,8 @@ public class QqChannel implements ChatChannel {
         log.info("[qq] recv group={} member={} ({} chars, image x{}, file x{}, voice x{}, quote={} chars)",
                 groupOpenid, memberOpenid, content.length(), images.size(), payload.attachments().size(),
                 payload.voiceCount(), quote.content().length());
+        lastGroupConversationId = conversationId;
+        groupTurnStartedAt.put(conversationId, System.currentTimeMillis());
         orchestrator.onInbound(inbound);
     }
 
@@ -2037,8 +2044,107 @@ public class QqChannel implements ChatChannel {
 
     // Sends a QQ message and optionally attaches the passive reply target.
     private String postMessage(String conversationId, String text, boolean markdown, String replyToMsgId) {
+        Long turnStartedAt = groupTurnStartedAt.remove(conversationId);
+        if (turnStartedAt != null) {
+            waitHumanLikeDelay(conversationId, turnStartedAt);
+        }
         return messageSender().post(conversationId, localizeGroupMentions(conversationId, text),
                 markdown, replyToMsgId);
+    }
+
+    /**
+     * 2026-12-15：群里回复前按随机目标（默认 2~10 秒）等一等，像真人打字。
+     * 从触发消息到达开始算，生成已经花掉的时间会抵扣——生成慢就不额外等；只对本轮第一条发出的消息生效。
+     */
+    private void waitHumanLikeDelay(String conversationId, long turnStartedAt) {
+        if (agentSettingsService == null || !QqMessages.isGroup(conversationId)) {
+            return;
+        }
+        int lo = agentSettingsService.groupReplyDelayMinSeconds();
+        int hi = Math.max(lo, agentSettingsService.groupReplyDelayMaxSeconds());
+        if (hi <= 0) {
+            return;
+        }
+        int targetSeconds = lo >= hi ? hi
+                : lo + java.util.concurrent.ThreadLocalRandom.current().nextInt(hi - lo + 1);
+        long targetMs = targetSeconds * 1000L;
+        long elapsed = System.currentTimeMillis() - turnStartedAt;
+        if (elapsed < 0 || elapsed > 60_000L || elapsed >= targetMs) {
+            return;
+        }
+        long waitMs = targetMs - elapsed;
+        try {
+            Thread.sleep(waitMs);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        log.info("[qq] group reply delayed {}ms (target {}s, generation {}ms) conv={}",
+                waitMs, targetSeconds, elapsed, conversationId);
+    }
+
+    // 2026-12-15：私聊后去群里冒泡的模板（纯代码挑，不经过大模型；不带任何私聊内容）
+    private static final String[] CHIME_PLAIN = {
+            "嘿嘿，机主刚私聊我啦 🐟",
+            "刚跟机主聊完，冒个泡～",
+            "机主刚私聊我了，我先把这事儿记下 🐟",
+            "偷偷冒个泡：机主刚才找我私聊了"
+    };
+    private static final String[] CHIME_CALL_SISTER = {
+            "@姐姐 机主刚私聊我啦，嘿嘿 🐟",
+            "@姐姐 你猜机主刚跟我说了啥 🐟",
+            "@姐姐 机主刚私聊我了，我先跟你说一声～"
+    };
+
+    /**
+     * 私聊回合结束：按 {@code groupPrivateChimePercent}（默认 30%）到群里发一句。
+     * 代码控制概率与选句；消耗当小时额度；偶尔顺口 @姐姐（受叫姐姐冷却/额度约束）。
+     */
+    @Override
+    public void maybeGroupChimeFromPrivate(String botId, String userId, boolean owner) {
+        if (!owner || agentSettingsService == null || groupChatGovernor == null) {
+            return;
+        }
+        int percent = agentSettingsService.groupPrivateChimePercent();
+        if (percent <= 0 || java.util.concurrent.ThreadLocalRandom.current().nextInt(100) >= percent) {
+            return;
+        }
+        String groupConv = targetGroupConversation();
+        if (groupConv == null || groupConv.isBlank()) {
+            return;
+        }
+        // 机主在私聊里说话 = 在线：刷新一下活跃时间（这样"叫姐姐"的在线窗口也认这次私聊）
+        groupChatGovernor.recordHumanMessage(groupConv);
+        com.liche.qqagent.agent.GroupChatGovernor.Decision quota = groupChatGovernor.tryAcquireChime(groupConv);
+        if (!quota.allowed()) {
+            log.info("[qq] private->group chime skipped group={} reason={}", groupConv, quota.reason());
+            return;
+        }
+        java.util.concurrent.ThreadLocalRandom rnd = java.util.concurrent.ThreadLocalRandom.current();
+        String text = null;
+        if (rnd.nextInt(100) < 40) {
+            com.liche.qqagent.agent.GroupChatGovernor.Decision invite =
+                    groupChatGovernor.grantSisterInvite(groupConv, false);
+            if (invite.allowed()) {
+                text = CHIME_CALL_SISTER[rnd.nextInt(CHIME_CALL_SISTER.length)];
+            }
+        }
+        if (text == null) {
+            groupChatGovernor.clearInviteToken(groupConv);
+            text = CHIME_PLAIN[rnd.nextInt(CHIME_PLAIN.length)];
+        }
+        boolean sent = sendProactive(groupConv, text, looksLikeMarkdown(text));
+        log.info("[qq] private->group chime sent={} group={} text={}", sent, groupConv, text);
+    }
+
+    private String targetGroupConversation() {
+        if (agentSettingsService != null) {
+            java.util.Set<String> allowed = agentSettingsService.allowedGroupOpenids();
+            if (!allowed.isEmpty()) {
+                return QqMessages.groupConversationId(allowed.iterator().next());
+            }
+        }
+        return lastGroupConversationId;
     }
 
     /**

@@ -55,14 +55,41 @@ const FIELD_CATALOG = {
     default: 6,
     description: '群里两次接话至少隔几秒（被 @ 点名可突破）；默认 6 秒，避免你一句我一句秒回刷屏。'
   },
-  groupMaxRepliesPerMinute: {
-    label: '每分钟最多回复几条',
+  groupHourlyQuotaMin: {
+    label: '每小时随机额度·最少',
+    type: 'number',
+    min: 0,
+    max: 20,
+    unit: '条',
+    default: 0,
+    description: '每个整点小时随机给一个群聊额度（笨鱼发言 + 叫姐姐合计）；这里是最少几条。默认 0：遇到 0 的整点她们不主动说话，@ 仍会回。'
+  },
+  groupHourlyQuotaMax: {
+    label: '每小时随机额度·最多',
+    type: 'number',
+    min: 0,
+    max: 20,
+    unit: '条',
+    default: 10,
+    description: '每个整点小时随机额度的上限；默认 10。整点重新随机，笨鱼会知道本小时还剩几条、离整点还有多久。'
+  },
+  groupReplyDelayMinSeconds: {
+    label: '回复随机延迟·最少',
+    type: 'number',
+    min: 0,
+    max: 30,
+    unit: '秒',
+    default: 2,
+    description: '群里回复前随机等几秒再发（从你的消息到达开始算）；默认最少 2 秒，增加真人感。生成慢就不额外等。'
+  },
+  groupReplyDelayMaxSeconds: {
+    label: '回复随机延迟·最多',
     type: 'number',
     min: 0,
     max: 60,
-    unit: '条',
-    default: 6,
-    description: '笨鱼在群里每分钟最多回几条（人类+机器人合计）；默认 6，0 = 不限。你刷屏时它只挑着回。'
+    unit: '秒',
+    default: 10,
+    description: '群里回复前随机等待的上限；默认 10 秒。实际等待 = 随机目标减去生成已花的时间。'
   },
   groupAsOwner: {
     label: '群聊沿用主人设与记忆',
@@ -110,8 +137,8 @@ const FIELD_CATALOG = {
     min: 0,
     max: 1800,
     unit: '秒',
-    default: 90,
-    description: '笨鱼两次用 @姐姐 把话递给她至少隔几秒；姐姐只在被叫到时开口，所以这直接决定她出现的频率；默认 90 秒。'
+    default: 45,
+    description: '笨鱼两次用 @姐姐 把话递给她至少隔几秒；姐姐只在被叫到时开口，所以这直接决定她出现的频率；默认 45 秒。'
   },
   groupBotChatCooldownSeconds: {
     label: '两次回机器人最小间隔',
@@ -120,25 +147,25 @@ const FIELD_CATALOG = {
     max: 600,
     unit: '秒',
     default: 45,
-    description: '两次回复机器人之间至少间隔多少秒；0 = 不限制。避免两个机器人你一句我一句秒回刷屏。'
+    description: '两次回复机器人之间至少间隔多少秒（它们彼此回话的冷却）；0 = 不限制。避免两个机器人你一句我一句秒回刷屏。'
   },
-  groupBotChatMaxChain: {
-    label: '机主说话后最多连续回机器人几次',
-    type: 'number',
-    min: 1,
-    max: 10,
-    unit: '次',
-    default: 2,
-    description: '机主最近一条消息之后，机器人之间最多来回这么多次；防止无限循环。'
-  },
-  groupBotChatDailyLimit: {
-    label: '每天最多回机器人几次',
+  sisterInviteChancePercent: {
+    label: '随机叫姐姐的概率',
     type: 'number',
     min: 0,
-    max: 200,
-    unit: '次',
-    default: 24,
-    description: '每天回复机器人的次数上限；0 = 不限。防止一整天没人在也烧额度。'
+    max: 100,
+    unit: '%',
+    default: 40,
+    description: '笨鱼每次群聊回复时，大约有这么多概率顺手用 @姐姐 把话递给她（受叫姐姐冷却与每小时额度约束）；机主叫姐姐时必定递；默认 40%。'
+  },
+  groupPrivateChimePercent: {
+    label: '私聊后去群里冒泡的概率',
+    type: 'number',
+    min: 0,
+    max: 100,
+    unit: '%',
+    default: 30,
+    description: '机主私聊笨鱼后，笨鱼随机到群里发一句（纯代码挑模板，不泄露私聊内容；消耗当小时额度）；默认 30%，0 = 关闭。'
   },
   groupBotChatHumanWindowMinutes: {
     label: '机主最近多少分钟在群里说过话才允许互聊',
@@ -247,13 +274,19 @@ const GROUPS = [
     key: 'group',
     title: '群聊行为',
     icon: ICON_PATHS.chat,
-    hint: '群聊里什么时候回、回得多快、带多少上下文、新消息怎么处理。默认不用 @：按你的活跃程度和发言频率动态接话。',
+    hint: '群聊里什么时候回、回得多快、带多少上下文、新消息怎么处理。默认不用 @：按在线状态、发言间隔与每小时随机额度动态接话。',
     blocks: [
-      { type: 'subhead', title: '回复节奏（按在线状态与发言频率动态调整）', hint: '你越活跃它回得越勤但有上限；你离开后自动静音' },
+      { type: 'subhead', title: '回复节奏（按在线状态与发言频率动态调整）', hint: '你 @ 它们不受冷却/额度限制；普通聊天按间隔与每小时随机额度来' },
       {
         type: 'fields',
         layout: 'cols-2',
-        keys: ['groupReplyCooldownSeconds', 'groupMaxRepliesPerMinute', 'groupRequireMention', 'groupAsOwner']
+        keys: ['groupReplyCooldownSeconds', 'groupRequireMention', 'groupAsOwner']
+      },
+      { type: 'subhead', title: '每小时随机额度与真人感延迟', hint: '每个整点随机 0~10 条额度；笨鱼知道本小时还剩几条、离整点还有多久' },
+      {
+        type: 'fields',
+        layout: 'cols-2',
+        keys: ['groupHourlyQuotaMin', 'groupHourlyQuotaMax', 'groupReplyDelayMinSeconds', 'groupReplyDelayMaxSeconds']
       },
       { type: 'subhead', title: '上下文与消息处理', hint: '' },
       {
@@ -267,20 +300,20 @@ const GROUPS = [
     key: 'sister',
     title: '机器人互聊（姐姐）',
     icon: ICON_PATHS.bot,
-    hint: '姐姐只在被叫到时开口：你在群里叫「姐姐」/问姐姐时，笨鱼会用 @姐姐 把话递给她。这里控制叫她的频率、以及两个机器人会不会没完没了地互刷。',
+    hint: '姐姐只在被叫到时开口：你在群里叫「姐姐」/问姐姐时，笨鱼一定把话递给她；平时笨鱼按概率随机叫她。这里控制叫她的频率与概率、两个机器人彼此回话的冷却，以及私聊后去群里冒泡的概率。',
     blocks: [
       { type: 'fields', layout: 'cols-2', keys: ['groupReplyBots', 'sisterBotAppId'] },
-      { type: 'subhead', title: '叫姐姐与互聊节奏', hint: '下面几项控制姐姐出现频率、以及两个机器人不会没完没了地互相刷屏' },
+      { type: 'subhead', title: '叫姐姐与互聊节奏', hint: '下面几项控制姐姐出现频率与机器人互聊' },
       {
         type: 'fields',
         layout: 'bot-num',
         keys: [
           'sisterInviteCooldownSeconds',
+          'sisterInviteChancePercent',
           'groupBotChatCooldownSeconds',
-          'groupBotChatMaxChain',
-          'groupBotChatDailyLimit',
           'groupBotChatHumanWindowMinutes',
-          'groupBotChatChancePercent'
+          'groupBotChatChancePercent',
+          'groupPrivateChimePercent'
         ]
       }
     ]

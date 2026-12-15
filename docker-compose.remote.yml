@@ -93,7 +93,7 @@ services:
       LLM_MODEL: ${LLM_MODEL:-deepseek-flash}
       LLM_API_KEY: ${LLM_API_KEY:-}
       # 漏一个就"改了 .env 不生效且不报错"（坑 36）：温度/超时以前根本没透传，改了也没用
-      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.7}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-1.0}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
       LLM_CONNECT_TIMEOUT_SECONDS: ${LLM_CONNECT_TIMEOUT_SECONDS:-5}
       # 深度思考不再按场景开关（2026-09-14 整块删除，全部场景都用模型默认思考），所以没有 LLM_THINKING_* 了

@@ -9,7 +9,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** 群聊节奏闸门（2026-12-15 重做）：动态回复冷却/每分钟上限、互聊上限、叫姐姐冷却与在线窗口。 */
+/**
+ * 群聊节奏闸门 v3（2026-12-15）：每小时随机额度、回复冷却、机器人互聊冷却/在线窗口/概率、
+ * 叫姐姐授权与冷却、私聊冒泡额度。
+ */
 class GroupChatGovernorTest {
 
     private static final String CONV = "qq-group:G1";
@@ -18,19 +21,25 @@ class GroupChatGovernorTest {
         AgentSettingsService settings = mock(AgentSettingsService.class);
         when(settings.groupReplyBots()).thenReturn(true);
         when(settings.groupReplyCooldownSeconds()).thenReturn(0);
-        when(settings.groupMaxRepliesPerMinute()).thenReturn(0);
+        when(settings.groupHourlyQuotaMin()).thenReturn(0);
+        when(settings.groupHourlyQuotaMax()).thenReturn(10);
         when(settings.groupBotChatCooldownSeconds()).thenReturn(0);
-        when(settings.groupBotChatMaxChain()).thenReturn(2);
-        when(settings.groupBotChatDailyLimit()).thenReturn(10);
         when(settings.groupBotChatHumanWindowMinutes()).thenReturn(30);
         when(settings.groupBotChatChancePercent()).thenReturn(100);
         when(settings.sisterInviteCooldownSeconds()).thenReturn(0);
         return settings;
     }
 
+    /** 固定额度：min=max=quota，避免依赖随机数 */
+    private static AgentSettingsService fixedQuota(AgentSettingsService settings, int quota) {
+        when(settings.groupHourlyQuotaMin()).thenReturn(quota);
+        when(settings.groupHourlyQuotaMax()).thenReturn(quota);
+        return settings;
+    }
+
     @Test
     void humanMessagesGetRepliedWithoutMentionUntilCooldown() {
-        AgentSettingsService settings = settings();
+        AgentSettingsService settings = fixedQuota(settings(), 10);
         when(settings.groupReplyCooldownSeconds()).thenReturn(6);
         GroupChatGovernor governor = new GroupChatGovernor(settings);
 
@@ -41,9 +50,8 @@ class GroupChatGovernorTest {
     }
 
     @Test
-    void perMinuteCapLimitsReplies() {
-        AgentSettingsService settings = settings();
-        when(settings.groupMaxRepliesPerMinute()).thenReturn(2);
+    void hourlyQuotaCapsRepliesAndMentionBypassesIt() {
+        AgentSettingsService settings = fixedQuota(settings(), 2);
         GroupChatGovernor governor = new GroupChatGovernor(settings);
 
         governor.recordHumanMessage(CONV);
@@ -51,12 +59,30 @@ class GroupChatGovernorTest {
         governor.recordHumanMessage(CONV);
         assertTrue(governor.tryAcquireHumanReply(CONV, false).allowed());
         governor.recordHumanMessage(CONV);
-        assertFalse(governor.tryAcquireHumanReply(CONV, false).allowed(), "一分钟最多 2 条");
+        assertFalse(governor.tryAcquireHumanReply(CONV, false).allowed(), "本小时额度 2 条用完");
+        assertTrue(governor.tryAcquireHumanReply(CONV, true).allowed(), "被 @ 不受额度限制");
+        GroupChatGovernor.QuotaStatus status = governor.quotaStatus(CONV);
+        assertEquals(2, status.quota());
+        assertEquals(3, status.used(), "@ 也计入已用");
+        assertEquals(0, status.remaining());
+        assertTrue(status.minutesLeft() >= 1 && status.minutesLeft() <= 60, "剩余分钟数在 1~60");
+    }
+
+    @Test
+    void randomQuotaFallsInsideConfiguredRange() {
+        AgentSettingsService settings = settings();
+        when(settings.groupHourlyQuotaMin()).thenReturn(3);
+        when(settings.groupHourlyQuotaMax()).thenReturn(7);
+        for (int i = 0; i < 20; i++) {
+            GroupChatGovernor governor = new GroupChatGovernor(settings, new java.util.Random(i));
+            GroupChatGovernor.QuotaStatus status = governor.quotaStatus(CONV);
+            assertTrue(status.quota() >= 3 && status.quota() <= 7, "随机额度应在 3~7 之间：" + status.quota());
+        }
     }
 
     @Test
     void deniedWhenBotReplyDisabled() {
-        AgentSettingsService settings = settings();
+        AgentSettingsService settings = fixedQuota(settings(), 10);
         when(settings.groupReplyBots()).thenReturn(false);
         GroupChatGovernor governor = new GroupChatGovernor(settings);
         governor.recordHumanMessage(CONV);
@@ -65,7 +91,7 @@ class GroupChatGovernorTest {
 
     @Test
     void botChatSilentUntilHumanSpeaksAndWhenWindowZeroUnlimited() {
-        AgentSettingsService settings = settings();
+        AgentSettingsService settings = fixedQuota(settings(), 10);
         GroupChatGovernor governor = new GroupChatGovernor(settings);
         assertFalse(governor.tryAcquireBotReply(CONV, true).allowed(),
                 "机主从没说话时机器人不该自己聊起来");
@@ -77,7 +103,7 @@ class GroupChatGovernorTest {
 
     @Test
     void botCooldownBlocksRapidSecondReply() {
-        AgentSettingsService settings = settings();
+        AgentSettingsService settings = fixedQuota(settings(), 10);
         when(settings.groupBotChatCooldownSeconds()).thenReturn(60);
         GroupChatGovernor governor = new GroupChatGovernor(settings);
         governor.recordHumanMessage(CONV);
@@ -86,36 +112,19 @@ class GroupChatGovernorTest {
     }
 
     @Test
-    void maxChainStopsLoopUntilHumanSpeaksAgain() {
-        AgentSettingsService settings = settings();
-        GroupChatGovernor governor = new GroupChatGovernor(settings);
-        governor.recordHumanMessage(CONV);
-        assertTrue(governor.tryAcquireBotReply(CONV, true).allowed());
-        assertTrue(governor.tryAcquireBotReply(CONV, true).allowed());
-        assertFalse(governor.tryAcquireBotReply(CONV, true).allowed(), "连回达到 2 次后必须停");
-        assertEquals(2, governor.botRepliesSinceHuman(CONV));
-
-        governor.recordHumanMessage(CONV);
-        assertTrue(governor.tryAcquireBotReply(CONV, true).allowed(), "机主再次说话后重置连回计数");
-    }
-
-    @Test
-    void dailyLimitCapsBotChat() {
-        AgentSettingsService settings = settings();
-        when(settings.groupBotChatDailyLimit()).thenReturn(1);
-        when(settings.groupBotChatMaxChain()).thenReturn(10);
+    void botReplyConsumesSharedHourlyQuota() {
+        AgentSettingsService settings = fixedQuota(settings(), 1);
         GroupChatGovernor governor = new GroupChatGovernor(settings);
         governor.recordHumanMessage(CONV);
         assertTrue(governor.tryAcquireBotReply(CONV, true).allowed());
         governor.recordHumanMessage(CONV);
-        assertFalse(governor.tryAcquireBotReply(CONV, true).allowed(), "每日上限 1 次");
+        assertFalse(governor.tryAcquireHumanReply(CONV, false).allowed(), "机器人回复也占同一份额度");
     }
 
     @Test
     void unmentionedBotMessageNeedsRandomChance() {
-        AgentSettingsService settings = settings();
+        AgentSettingsService settings = fixedQuota(settings(), 10);
         when(settings.groupBotChatChancePercent()).thenReturn(0);
-        when(settings.groupBotChatMaxChain()).thenReturn(10);
         GroupChatGovernor governor = new GroupChatGovernor(settings);
         governor.recordHumanMessage(CONV);
         assertTrue(governor.tryAcquireBotReply(CONV, true).allowed(), "被点名时不受概率限制");
@@ -124,28 +133,45 @@ class GroupChatGovernorTest {
     }
 
     @Test
-    void sisterInviteNeedsHumanOnlineAndRespectsCooldown() {
-        AgentSettingsService settings = settings();
+    void inviteRequiresHumanOnlineAndCooldownAndConsumesTokenOnce() {
+        AgentSettingsService settings = fixedQuota(settings(), 10);
         when(settings.sisterInviteCooldownSeconds()).thenReturn(60);
         GroupChatGovernor governor = new GroupChatGovernor(settings);
 
-        assertFalse(governor.tryAcquireSisterInvite(CONV).allowed(), "机主不在线不叫姐姐");
+        assertFalse(governor.grantSisterInvite(CONV, false).allowed(), "机主不在线不叫姐姐");
         governor.recordHumanMessage(CONV);
-        assertTrue(governor.tryAcquireSisterInvite(CONV).allowed());
-        assertFalse(governor.tryAcquireSisterInvite(CONV).allowed(), "冷却内不重复叫姐姐");
-
-        when(settings.sisterInviteCooldownSeconds()).thenReturn(0);
-        assertTrue(governor.tryAcquireSisterInvite(CONV).allowed(), "冷却 0 = 不限");
+        assertTrue(governor.grantSisterInvite(CONV, false).allowed());
+        assertTrue(governor.tryAcquireSisterInvite(CONV).allowed(), "授权后第一处 @姐姐 生效");
+        assertFalse(governor.tryAcquireSisterInvite(CONV).allowed(), "一次回复只生效一次");
+        assertFalse(governor.grantSisterInvite(CONV, true).allowed(), "冷却内机主叫也不重复叫");
     }
 
     @Test
-    void botReplyCountsTowardPerMinuteCap() {
-        AgentSettingsService settings = settings();
-        when(settings.groupMaxRepliesPerMinute()).thenReturn(1);
+    void inviteWithoutGrantIsDowngraded() {
+        AgentSettingsService settings = fixedQuota(settings(), 10);
         GroupChatGovernor governor = new GroupChatGovernor(settings);
         governor.recordHumanMessage(CONV);
-        assertTrue(governor.tryAcquireBotReply(CONV, true).allowed());
+        assertFalse(governor.tryAcquireSisterInvite(CONV).allowed(), "没有授权令牌 → @姐姐 降级成纯文字");
+    }
+
+    @Test
+    void inviteUsesQuotaSlotAndForceCanExceed() {
+        AgentSettingsService settings = fixedQuota(settings(), 1);
+        GroupChatGovernor governor = new GroupChatGovernor(settings);
         governor.recordHumanMessage(CONV);
-        assertFalse(governor.tryAcquireHumanReply(CONV, false).allowed(), "机器人回复也计入每分钟上限");
+        assertTrue(governor.tryAcquireHumanReply(CONV, false).allowed(), "用完唯一额度");
+        assertFalse(governor.grantSisterInvite(CONV, false).allowed(), "随机叫姐姐没有额度了");
+        assertTrue(governor.grantSisterInvite(CONV, true).allowed(), "机主明确叫姐姐时可以超出额度");
+        assertTrue(governor.tryAcquireSisterInvite(CONV).allowed());
+        assertEquals(2, governor.quotaStatus(CONV).used(), "叫姐姐预留的那条也计入已用");
+    }
+
+    @Test
+    void privateChimeConsumesQuota() {
+        AgentSettingsService settings = fixedQuota(settings(), 1);
+        GroupChatGovernor governor = new GroupChatGovernor(settings);
+        assertTrue(governor.tryAcquireChime(CONV).allowed(), "私聊冒泡不要求群里最近有人说话");
+        assertFalse(governor.tryAcquireChime(CONV).allowed(), "同一小时额度用完就不再冒泡");
+        assertEquals(0, governor.quotaStatus(CONV).remaining());
     }
 }
