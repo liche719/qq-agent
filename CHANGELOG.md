@@ -54,7 +54,7 @@
     发群记群历史、发私聊写 `ContextStore` + `ConversationMemoryService`；`QqChannel.sendBridgeMessage` 走主动消息并做 `@` 清洗。
   - 每轮自动注入另一边最近几句作背景：群聊→私聊最近 8 轮；私聊→群聊最近 12 条（只作背景、不当新消息）。
   - 知夏侧：提示词注明"两边互通"（她本来就能看记录/传话）。
-- 测试：`SilentReplyTest`、`ChatBridgeServiceTest`、群聊 `[不回]` 编排测试、Governor 重写；全量 `PENDING`；前端 build 通过。
+- 测试：`SilentReplyTest`、`ChatBridgeServiceTest`、群聊 `[不回]` 编排测试、Governor 重写；全量 617 通过（2 skipped）；提交 `1c83fad`；前端 build 通过。
 - 备注：回不回真的交给 LLM——两边都判断不该回时群里可能没人回（符合"不回复也行"）；起手句仍是代码模板。
 
 ### 群聊 v6：你安静时她们自己开话题（自主开话题触发器）
