@@ -4,6 +4,8 @@ import com.liche.qqagent.channel.InboundAttachment;
 import com.liche.qqagent.channel.InboundMessage;
 import com.liche.qqagent.channel.MessageIdempotency;
 import com.liche.qqagent.channel.ChatChannel;
+import com.liche.qqagent.channel.ConversationIds;
+import com.liche.qqagent.channel.GroupHistoryStore;
 import com.liche.qqagent.command.CommandRegistry;
 import com.liche.qqagent.document.DocumentExtractionException;
 import com.liche.qqagent.document.DocumentExtractionService;
@@ -101,6 +103,56 @@ public class AgentOrchestrator {
     /** 会话 id → 身份 id（私聊就是它自己；群聊按配置可借用机主） */
     private String identityFor(String conversationId) {
         return groupIdentityResolver == null ? conversationId : groupIdentityResolver.identityFor(conversationId);
+    }
+
+    /** 群聊历史缓冲（2026-12-15）：被 @ 时把群里最近的对话垫进模型输入；用 setter 注入 */
+    private GroupHistoryStore groupHistoryStore;
+
+    @Autowired(required = false)
+    public void setGroupHistoryStore(GroupHistoryStore groupHistoryStore) {
+        this.groupHistoryStore = groupHistoryStore;
+    }
+
+    @Value("${qq.group-history-limit:10}")
+    private int groupHistoryLimit = 10;
+
+    private static final int GROUP_HISTORY_LINE_MAX_CHARS = 200;
+    private static final char NEWLINE = (char) 10;
+
+    /**
+     * 群聊背景（2026-12-15，参考 {@code @tencent-connect/dsh-qqbot} 的 history-buffer）：
+     * 把群里最近的对话（含没 @ 它的、另一个 bot 的）垫在本轮内容前面，让笨鱼在群里接得上话。
+     * 只喂给模型，不影响斜杠命令识别与记忆检索的原文。
+     */
+    private String withGroupBackground(String userId, InboundMessageBatch batch, String content) {
+        if (groupHistoryStore == null || !ConversationIds.isQqGroup(userId)) {
+            return content;
+        }
+        java.util.Set<String> currentIds = new java.util.HashSet<>();
+        if (batch.messageIds() != null) {
+            currentIds.addAll(batch.messageIds());
+        }
+        java.util.List<GroupHistoryStore.Line> lines = groupHistoryStore.recent(userId, groupHistoryLimit);
+        java.util.List<GroupHistoryStore.Line> background = new java.util.ArrayList<>();
+        for (GroupHistoryStore.Line line : lines) {
+            if (!currentIds.contains(line.messageId())) {
+                background.add(line);
+            }
+        }
+        if (background.isEmpty()) {
+            return content;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("【群里最近的对话（只作背景，别逐条回应；带 [机器人] 的是别的机器人）】").append(NEWLINE);
+        for (GroupHistoryStore.Line line : background) {
+            String text = line.content() == null ? "" : line.content();
+            if (text.length() > GROUP_HISTORY_LINE_MAX_CHARS) {
+                text = text.substring(0, GROUP_HISTORY_LINE_MAX_CHARS - 1) + "…";
+            }
+            sb.append(line.bot() ? "[机器人] " : "").append(line.speaker()).append("：").append(text).append(NEWLINE);
+        }
+        sb.append("【现在是这个群里的新消息】").append(NEWLINE).append(content);
+        return sb.toString();
     }
 
     /** 分享卡片里的视频由系统先读（2026-11-01）：不让模型自己决定"读不读"——它上次读完了却没答视频 */
@@ -629,7 +681,8 @@ public class AgentOrchestrator {
                         TurnProgress.DEFAULT_MAX);
             }
             try {
-                reply = invokeAgent(batch, identity, content, profile, mem, history, documents, sink,
+                String agentContent = withGroupBackground(userId, batch, content);
+                reply = invokeAgent(batch, identity, agentContent, profile, mem, history, documents, sink,
                         extracted.failures(), extracted.videoFrameImages(), extracted.videoNotes());
             } finally {
                 // 只解绑媒体上下文；播报的 ThreadLocal 交给外层 finally 统一收（那里要读播报条数）

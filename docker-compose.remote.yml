@@ -178,6 +178,8 @@ services:
       # 群聊（2026-12-15）：默认关，开了才处理 GROUP_AT_MESSAGE_CREATE / GROUP_MESSAGE_CREATE
       QQ_GROUP_ENABLED: ${QQ_GROUP_ENABLED:-false}
       QQ_GROUP_AS_OWNER: ${QQ_GROUP_AS_OWNER:-true}
+      QQ_GROUP_REQUIRE_MENTION: ${QQ_GROUP_REQUIRE_MENTION:-true}
+      QQ_GROUP_HISTORY_LIMIT: ${QQ_GROUP_HISTORY_LIMIT:-10}
       QQ_APP_ID: ${QQ_APP_ID:-}
       QQ_CLIENT_SECRET: ${QQ_CLIENT_SECRET:-}
       # 通道健壮性（compose 只传列出的变量，不加这两行改 .env 不生效——见坑 36）

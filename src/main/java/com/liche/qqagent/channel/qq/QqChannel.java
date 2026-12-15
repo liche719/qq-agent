@@ -8,6 +8,7 @@ import com.liche.qqagent.agent.StreamReplySink;
 import com.liche.qqagent.channel.InboundMessage;
 import com.liche.qqagent.channel.InboundAttachment;
 import com.liche.qqagent.channel.ChatChannel;
+import com.liche.qqagent.channel.GroupHistoryStore;
 import com.liche.qqagent.channel.OutboundMedia;
 import com.liche.qqagent.config.QqRuntimeProperties;
 import okhttp3.Response;
@@ -55,6 +56,12 @@ public class QqChannel implements ChatChannel {
     private final String clientSecret;
     private final String apiBase;
     private final boolean groupEnabled;
+    /** 群聊历史缓冲（2026-12-15）：把每条群消息记下来，被 @ 时作为背景；用字段注入避免动构造器 */
+    @Autowired(required = false)
+    private GroupHistoryStore groupHistoryStore;
+    /** 全量消息模式下是否必须 @ 才回（默认 true；false 时任何人类群消息都回） */
+    @Value("${qq.group-require-mention:true}")
+    private boolean groupRequireMention = true;
     private final long apiConnectTimeoutSeconds;
     private final long apiReadTimeoutSeconds;
     private final long websocketConnectTimeoutSeconds;
@@ -687,17 +694,11 @@ public class QqChannel implements ChatChannel {
             configureC2cCustomMenu();
         } else if ("C2C_MESSAGE_CREATE".equals(event)) {
             handleC2cMessage(node.path("d"));
-        } else if ("GROUP_AT_MESSAGE_CREATE".equals(event) && groupEnabled) {
-            handleGroupMessage(node.path("d"));
-        } else if ("GROUP_MESSAGE_CREATE".equals(event) && groupEnabled) {
-            // 2026-12-15：QQ 群开了「全量消息模式」后，所有群消息都走这个事件（不限于 @ 机器人）。
-            // 笨鱼默认只接被 @ 的那几条，免得在群里乱插话；不 @ 的静默忽略（debug 级）。
-            if (QqMessageMapper.addressedToSelf(node.path("d"), selfOpenid)) {
-                handleGroupMessage(node.path("d"));
-            } else {
-                log.debug("[qq] group message ignored (not @self) group={}",
-                        node.path("d").path("group_openid").asText(""));
-            }
+        } else if (("GROUP_AT_MESSAGE_CREATE".equals(event) || "GROUP_MESSAGE_CREATE".equals(event))
+                && groupEnabled) {
+            // 2026-12-15：QQ 群开了「全量消息模式」后，所有群消息都走 GROUP_MESSAGE_CREATE（不限于 @ 机器人）。
+            // 参考 @tencent-connect/dsh-qqbot：所有群消息先进历史缓冲（被 @ 时当背景），再由门控决定回不回。
+            handleGroupEvent("GROUP_AT_MESSAGE_CREATE".equals(event), node.path("d"));
         } else if (!event.isBlank()) {
             log.info("QQ event: t={}", event);
         }
@@ -824,19 +825,52 @@ public class QqChannel implements ChatChannel {
                 || value.equals("/next") || value.equals("/more");
     }
 
+    /**
+     * 群消息入口（2026-12-15，参考 {@code @tencent-connect/dsh-qqbot} 的 history-buffer + mention-gate）。
+     *
+     * <p>每条群消息先记进历史缓冲；再决定要不要接：
+     * ① {@code GROUP_AT_MESSAGE_CREATE}——平台只在 @ 机器人时推这个事件，权威信号；
+     * ② 全量模式里 @ 了自己（{@code is_you}、appId 标记；QQ 群里的 @ 标记用的是 appId）；
+     * ③ 配了 {@code qq.group-require-mention=false} 时，任何人类消息都接。
+     * 另一个 bot 的消息只记背景、不触发回复——否则两个 bot 会互相刷屏。
+     */
+    private void handleGroupEvent(boolean atEvent, JsonNode data) {
+        QqMessageMapper.GroupMessage message = QqMessageMapper.group(data, selfOpenid, appId);
+        if (message.groupOpenid().isBlank() || message.memberOpenid().isBlank()) {
+            return;
+        }
+        String speaker = groupSpeakerLabel(message);
+        if (groupHistoryStore != null && !message.content().isBlank()) {
+            groupHistoryStore.record(QqMessages.groupConversationId(message.groupOpenid()),
+                    message.messageId(), speaker, message.content(), message.bot());
+        }
+        boolean mentioned = atEvent || QqMessageMapper.addressedToSelf(data, selfOpenid, appId);
+        boolean addressed = mentioned || (!groupRequireMention && !message.bot());
+        if (!addressed) {
+            log.debug("[qq] group message ignored (not addressed) group={} bot={}",
+                    message.groupOpenid(), message.bot());
+            return;
+        }
+        handleGroupMessage(message, speaker);
+    }
+
+    private static String groupSpeakerLabel(QqMessageMapper.GroupMessage message) {
+        String name = message.senderName() == null ? "" : message.senderName().trim();
+        return name.isEmpty() ? message.memberOpenid() : name;
+    }
+
     // Converts a group mention event while keeping the group conversation scope.
-    private void handleGroupMessage(JsonNode data) {
-        QqMessageMapper.GroupMessage message = QqMessageMapper.group(data, selfOpenid);
+    private void handleGroupMessage(QqMessageMapper.GroupMessage message, String speaker) {
         String groupOpenid = message.groupOpenid();
         String memberOpenid = message.memberOpenid();
         String msgId = message.messageId();
         String content = message.content();
-        if (message.bot()) { log.info("[qq] ignore bot-self group msg -> group={}", groupOpenid); return; }
+        if (message.bot()) { log.info("[qq] ignore bot group msg -> group={}", groupOpenid); return; }
         if (groupOpenid.isBlank() || memberOpenid.isBlank()) return;
         QqAttachmentParser.Payload payload = message.attachments();
         if (payload.empty() && content.isBlank()) { log.info("[qq] recv group (empty, no attachments) -> {}", groupOpenid); return; }
         String conversationId = QqMessages.groupConversationId(groupOpenid);
-        String memberContent = "【群成员 " + memberOpenid + "】" + (content.isBlank() ? "[图片]" : content);
+        String memberContent = "【群成员 " + speaker + "】" + (content.isBlank() ? "[图片]" : content);
         rememberReplyWindow(conversationId, msgId);
         InboundMessage inbound = payload.empty()
                 ? InboundMessage.text(msgId, conversationId, memberContent, "qq", "qq", message.platformTime())

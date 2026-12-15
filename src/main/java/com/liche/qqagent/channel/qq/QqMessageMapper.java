@@ -2,6 +2,8 @@ package com.liche.qqagent.channel.qq;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.util.regex.Pattern;
+
 /** Maps QQ gateway payloads into validated direct and group message records. */
 final class QqMessageMapper {
 
@@ -18,47 +20,86 @@ final class QqMessageMapper {
                 platformTime(data));
     }
 
-    static GroupMessage group(JsonNode data, String selfOpenid) {
+    static GroupMessage group(JsonNode data, String selfOpenid, String appId) {
         String groupOpenid = data.path("group_openid").asText("");
         String memberOpenid = data.path("author").path("member_openid").asText("");
+        String senderName = data.path("author").path("username").asText("");
         String messageId = data.path("id").asText("");
-        // 全量消息模式下 content 带 <@member_openid> 这样的提及标记；剥掉再给模型
-        String content = stripMentions(data.path("content").asText(""));
+        // 全量消息模式下 content 带 <@!{appId}> / <@member_openid> 这样的提及标记；
+        // 剥掉 @ 自己的（别的成员的 @ 保留，那是语境）再给模型
+        String content = stripSelfMentions(data.path("content").asText(""), appId, selfOpenid);
         boolean bot = data.path("author").path("bot").asBoolean(false)
                 || (selfOpenid != null && selfOpenid.equals(memberOpenid));
-        return new GroupMessage(groupOpenid, memberOpenid, messageId, content, bot,
+        return new GroupMessage(groupOpenid, memberOpenid, senderName, messageId, content, bot,
                 QqAttachmentParser.parse(data), platformTime(data));
     }
 
-    private static final java.util.regex.Pattern MENTION_TAG =
-            java.util.regex.Pattern.compile("<@!?[0-9A-Za-z_\\-]+>");
-
-    /** 去掉 {@code <@xxx>} 提及标记 */
-    static String stripMentions(String content) {
+    /**
+     * 去掉 @ 当前机器人的标记（{@code <@!{appId}>} / {@code <@{appId}>} / {@code <@selfOpenid>}）。
+     *
+     * <p>参考 {@code @tencent-connect/qqbot-nodejs} 的 content-sanitizer：只剥自己的 @，
+     * 不动别人被 @ 的标记；没传 appId/selfOpenid 时退回剥所有提记（老行为）。
+     */
+    static String stripSelfMentions(String content, String appId, String selfOpenid) {
         if (content == null) {
             return "";
         }
-        return MENTION_TAG.matcher(content).replaceAll("").replaceAll("\\s{2,}", " ").trim();
+        String cleaned = content;
+        boolean strippedOne = false;
+        for (String token : new String[]{appId, selfOpenid}) {
+            if (token == null || token.isBlank()) {
+                continue;
+            }
+            Pattern pattern = Pattern.compile("<@!?" + Pattern.quote(token) + ">");
+            String next = pattern.matcher(cleaned).replaceAll("");
+            if (!next.equals(cleaned)) {
+                strippedOne = true;
+                cleaned = next;
+            }
+        }
+        if (!strippedOne && appId != null && !appId.isBlank()) {
+            return cleaned.replaceAll("\\s{2,}", " ").trim();
+        }
+        if ((appId == null || appId.isBlank()) && (selfOpenid == null || selfOpenid.isBlank())) {
+            cleaned = ANY_MENTION.matcher(cleaned).replaceAll("");
+        }
+        return cleaned.replaceAll("\\s{2,}", " ").trim();
     }
+
+    private static final Pattern ANY_MENTION = Pattern.compile("<@!?[0-9A-Za-z_\\-]+>");
 
     /**
      * 全量消息模式（{@code GROUP_MESSAGE_CREATE}）下，这条群消息是不是在 @ 当前机器人。
      *
-     * <p>平台给 {@code mentions} 列表（含 is_you / id），有的版本只在正文里写 {@code <@机器人>}；
-     * 三种信号任一命中就当作在叫它，拿不准就当没叫（宁可不答，别乱插话）。
+     * <p>参考 SDK 的 mention-gate 判定顺序：
+     * ① {@code mentions[].is_you} ② {@code mentions[].id} 是 appId/selfOpenid
+     * ③ 正文里有 {@code <@appId>} / {@code <@!appId>}（QQ 群里的 @ 标记是 appId，不是 openid）。
+     * 拿不准就当没叫（宁可不答，别乱插话）。
      */
-    static boolean addressedToSelf(JsonNode data, String selfOpenid) {
+    static boolean addressedToSelf(JsonNode data, String selfOpenid, String appId) {
         for (JsonNode mention : data.path("mentions")) {
             if (mention.path("is_you").asBoolean(false)) {
                 return true;
             }
             String id = mention.path("id").asText("");
-            if (selfOpenid != null && !selfOpenid.isBlank() && selfOpenid.equals(id)) {
+            if (matchesToken(id, appId) || matchesToken(id, selfOpenid)) {
                 return true;
             }
         }
         String raw = data.path("content").asText("");
-        return selfOpenid != null && !selfOpenid.isBlank() && raw.contains("<@" + selfOpenid + ">");
+        for (String token : new String[]{appId, selfOpenid}) {
+            if (token == null || token.isBlank()) {
+                continue;
+            }
+            if (raw.contains("<@" + token + ">") || raw.contains("<@!" + token + ">")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesToken(String value, String token) {
+        return value != null && token != null && !token.isBlank() && token.equals(value);
     }
 
     /**
@@ -92,7 +133,7 @@ final class QqMessageMapper {
                          QqAttachmentParser.Payload attachments, long platformTime) {
     }
 
-    record GroupMessage(String groupOpenid, String memberOpenid, String messageId, String content,
-                        boolean bot, QqAttachmentParser.Payload attachments, long platformTime) {
+    record GroupMessage(String groupOpenid, String memberOpenid, String senderName, String messageId,
+                        String content, boolean bot, QqAttachmentParser.Payload attachments, long platformTime) {
     }
 }

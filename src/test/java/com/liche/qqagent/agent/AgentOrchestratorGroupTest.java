@@ -1,6 +1,7 @@
 package com.liche.qqagent.agent;
 
 import com.liche.qqagent.channel.ChatChannel;
+import com.liche.qqagent.channel.GroupHistoryStore;
 import com.liche.qqagent.channel.InboundMessage;
 import com.liche.qqagent.channel.MessageIdempotency;
 import com.liche.qqagent.command.CommandRegistry;
@@ -13,12 +14,15 @@ import com.liche.qqagent.tool.ToolStatusService;
 import com.liche.qqagent.user.UserProfile;
 import com.liche.qqagent.user.UserService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -130,6 +134,63 @@ class AgentOrchestratorGroupTest {
             orchestrator.onInbound(InboundMessage.text("message-b", GROUP, "【群成员 M1】/help", "qq", "qq"));
 
             verify(channel, timeout(2_000)).sendTextReplyFrom("qq", GROUP, "message-b", "可用指令");
+        } finally {
+            perUserExecutors.shutdown();
+            batchScheduler.shutdownNow();
+        }
+    }
+
+    @Test
+    void groupTurnFeedsRecentGroupHistoryToTheModelButCommandsStayClean() {
+        ScheduledExecutorService batchScheduler = Executors.newSingleThreadScheduledExecutor();
+        PerUserExecutors perUserExecutors = new PerUserExecutors(1, 10, 1);
+        try {
+            MessageIdempotency idempotency = mock(MessageIdempotency.class);
+            UserService userService = mock(UserService.class);
+            CommandRegistry commands = mock(CommandRegistry.class);
+            ContextStore contextStore = mock(ContextStore.class);
+            MemoryLoader memoryLoader = mock(MemoryLoader.class);
+            AgentLoop agentLoop = mock(AgentLoop.class);
+            MemoryExtractionScheduler extractionScheduler = mock(MemoryExtractionScheduler.class);
+            ChatChannel channel = mock(ChatChannel.class);
+            MediaToolContextService mediaContext = mock(MediaToolContextService.class);
+
+            String groupContent = "【群成员 小明】在吗";
+            UserProfile ownerProfile = new UserProfile(OWNER, "笨鱼人设");
+            when(idempotency.tryAcquire(GROUP, "message-a")).thenReturn(true);
+            when(channel.channel()).thenReturn("qq");
+            when(userService.get(OWNER)).thenReturn(ownerProfile);
+            when(commands.tryHandle(groupContent, OWNER)).thenReturn(Optional.empty());
+            when(memoryLoader.load(OWNER, groupContent))
+                    .thenReturn(new MemoryLoader.LoadedMemory("（核心记忆）", "（工作记忆）"));
+            when(contextStore.getRecent(GROUP)).thenReturn(List.of());
+            when(mediaContext.promptSection()).thenReturn("");
+            when(agentLoop.chat(eq(OWNER), eq("qq"), eq("qq"), eq("笨鱼人设"), anyString(), anyString(),
+                    anyList(), anyString(), anyList(), anyList(), any())).thenReturn("在的");
+
+            GroupHistoryStore history = new GroupHistoryStore();
+            history.record(GROUP, "old-1", "小明", "先去吃饭", false);
+            history.record(GROUP, "old-2", "姐妹", "那我等你", true);
+            history.record(GROUP, "message-a", "小明", "在吗", false);
+
+            AgentOrchestrator orchestrator = orchestrator(idempotency, userService, commands, contextStore,
+                    memoryLoader, agentLoop, extractionScheduler, channel, mediaContext, perUserExecutors,
+                    batchScheduler);
+            orchestrator.setGroupHistoryStore(history);
+
+            orchestrator.onInbound(InboundMessage.text("message-a", GROUP, groupContent, "qq", "qq"));
+
+            ArgumentCaptor<String> agentText = ArgumentCaptor.forClass(String.class);
+            verify(agentLoop, timeout(2_000)).chat(eq(OWNER), eq("qq"), eq("qq"), eq("笨鱼人设"),
+                    anyString(), anyString(), anyList(), agentText.capture(), anyList(), anyList(), any());
+            String prompt = agentText.getValue();
+            assertTrue(prompt.contains("群里最近的对话"), prompt);
+            assertTrue(prompt.contains("小明：先去吃饭"), prompt);
+            assertTrue(prompt.contains("[机器人] 姐妹：那我等你"), prompt);
+            assertTrue(prompt.contains("【现在是这个群里的新消息】"), prompt);
+            assertTrue(prompt.endsWith(groupContent), prompt);
+            // 当前这条已经在最后面单独给出，不再重复出现在背景里
+            assertEquals(-1, prompt.indexOf("小明：在吗"), "当前消息不该重复进背景");
         } finally {
             perUserExecutors.shutdown();
             batchScheduler.shutdownNow();
