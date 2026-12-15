@@ -25,6 +25,8 @@
   老格式 faceId → emoji，未知 → `[表情]`，连续重复合并；群聊同样清洗
 - 测试：`QqInlineTagsTest` 8、`QqAttachmentParserTest` 扩展、`AgentSettingsServiceTest` 8；
   全量 507 通过（2 skipped）。
+- 线上已配：群白名单 = 当前群 `5550641CF835BE90C49676F842F255EB`（经 `POST /api/admin/settings`）；
+  私聊白名单留空（不限制，需要可填机主 openid）。
 - **提交** `a7127ae`
 
 ### 删除陪练（面试陪练）整块功能
