@@ -44,15 +44,14 @@ class AgentSettingsServiceTest {
         assertEquals("interrupt", settings.messageHandlingMode());
         assertTrue(settings.interruptEnabled());
         assertEquals("", settings.groupPrompt());
-        assertEquals("", settings.sisterBotAppId());
         assertFalse(settings.groupReplyBots());
         assertEquals(6, settings.groupReplyCooldownSeconds());
+        assertEquals(10, settings.groupHumanSkipPercent());
         assertEquals(0, settings.groupHourlyQuotaMin());
         assertEquals(10, settings.groupHourlyQuotaMax());
-        assertEquals(2, settings.groupReplyDelayMinSeconds());
+        assertEquals(3, settings.groupReplyDelayMinSeconds());
         assertEquals(10, settings.groupReplyDelayMaxSeconds());
-        assertEquals(45, settings.sisterInviteCooldownSeconds());
-        assertEquals(40, settings.sisterInviteChancePercent());
+        assertEquals(40, settings.groupSisterCallChancePercent());
         assertEquals(30, settings.groupPrivateChimePercent());
         assertEquals(45, settings.groupBotChatCooldownSeconds());
         assertEquals(30, settings.groupBotChatHumanWindowMinutes());
@@ -73,7 +72,7 @@ class AgentSettingsServiceTest {
                 row("messageHandlingMode", "queue"),
                 row("groupPrompt", "有个姐姐"),
                 row("persona", "我是笨鱼"),
-                row("sisterBotAppId", "1906715183"),
+                row("groupSisterCallChancePercent", "60"),
                 row("groupReplyBots", "true"),
                 row("noSuchKey", "x")));
         AgentSettingsService settings = service(repository);
@@ -84,7 +83,7 @@ class AgentSettingsServiceTest {
         assertFalse(settings.interruptEnabled());
         assertEquals("有个姐姐", settings.groupPrompt());
         assertEquals("我是笨鱼", settings.persona());
-        assertEquals("1906715183", settings.sisterBotAppId());
+        assertEquals(60, settings.groupSisterCallChancePercent());
         assertTrue(settings.groupReplyBots());
     }
 
@@ -101,7 +100,7 @@ class AgentSettingsServiceTest {
         body.put("groupHistoryLimit", 20);
         body.put("messageHandlingMode", "queue");
         body.put("groupPrompt", "  群里还有一个姐姐机器人  ");
-        body.put("sisterBotAppId", "1906715183");
+        body.put("groupSisterCallChancePercent", 60);
         body.put("groupReplyBots", true);
         body.put("groupBotChatCooldownSeconds", 60);
         Map<String, Object> snapshot = settings.update(body);
@@ -111,7 +110,7 @@ class AgentSettingsServiceTest {
         assertEquals(20, settings.groupHistoryLimit());
         assertEquals("queue", settings.messageHandlingMode());
         assertEquals("群里还有一个姐姐机器人", settings.groupPrompt());
-        assertEquals("1906715183", settings.sisterBotAppId());
+        assertEquals(60, settings.groupSisterCallChancePercent());
         assertTrue(settings.groupReplyBots());
         assertEquals(60, settings.groupBotChatCooldownSeconds());
         @SuppressWarnings("unchecked")
@@ -157,7 +156,7 @@ class AgentSettingsServiceTest {
         assertThrows(IllegalArgumentException.class, () -> settings.update(Map.of("messageHandlingMode", "x")));
         assertThrows(IllegalArgumentException.class, () -> settings.update(Map.of("groupPrompt", "字".repeat(2001))));
         assertThrows(IllegalArgumentException.class, () -> settings.update(Map.of("persona", "字".repeat(4001))));
-        assertThrows(IllegalArgumentException.class, () -> settings.update(Map.of("sisterBotAppId", "x".repeat(65))));
+        assertThrows(IllegalArgumentException.class, () -> settings.update(Map.of("groupHumanSkipPercent", "abc")));
         verify(repository, never()).save(any(AgentSetting.class));
     }
 
@@ -180,17 +179,17 @@ class AgentSettingsServiceTest {
         settings.update(Map.of("groupBotChatChancePercent", 300,
                 "groupBotChatCooldownSeconds", -1, "groupBotChatHumanWindowMinutes", 99999,
                 "groupReplyCooldownSeconds", 999, "groupHourlyQuotaMax", 99,
-                "groupReplyDelayMaxSeconds", 999, "sisterInviteCooldownSeconds", 99999,
-                "sisterInviteChancePercent", 300, "groupPrivateChimePercent", 300));
+                "groupReplyDelayMaxSeconds", 999, "groupSisterCallChancePercent", 300,
+                "groupPrivateChimePercent", 300, "groupHumanSkipPercent", 99));
         assertEquals(100, settings.groupBotChatChancePercent());
         assertEquals(0, settings.groupBotChatCooldownSeconds());
         assertEquals(1440, settings.groupBotChatHumanWindowMinutes());
         assertEquals(120, settings.groupReplyCooldownSeconds());
         assertEquals(20, settings.groupHourlyQuotaMax());
         assertEquals(60, settings.groupReplyDelayMaxSeconds());
-        assertEquals(1800, settings.sisterInviteCooldownSeconds());
-        assertEquals(100, settings.sisterInviteChancePercent());
+        assertEquals(100, settings.groupSisterCallChancePercent());
         assertEquals(100, settings.groupPrivateChimePercent());
+        assertEquals(50, settings.groupHumanSkipPercent());
     }
 
     @Test

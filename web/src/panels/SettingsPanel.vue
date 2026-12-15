@@ -44,7 +44,16 @@ const FIELD_CATALOG = {
     label: '群聊仅回复 @ 机器人的消息',
     type: 'boolean',
     default: false,
-    description: '默认关：群里人类消息都会按节奏接话，不用 @。开启后只回 @/点名它的消息——会漏掉普通聊天，不建议常开。'
+    description: '默认关：你在群里说话它们就会按节奏接（「小汐」「知夏」都会收到）。开启后只回 @/点名它的消息，不建议常开。'
+  },
+  groupHumanSkipPercent: {
+    label: '普通消息偶尔不回的概率',
+    type: 'number',
+    min: 0,
+    max: 50,
+    unit: '%',
+    default: 10,
+    description: '没 @ 她、也没叫名字的普通消息，有这么多概率这轮就不接（像在忙/不想回）；@ 或叫名字必回；默认 10%。'
   },
   groupReplyCooldownSeconds: {
     label: '两次回复最小间隔',
@@ -53,25 +62,25 @@ const FIELD_CATALOG = {
     max: 120,
     unit: '秒',
     default: 6,
-    description: '群里两次接话至少隔几秒（被 @ 点名可突破）；默认 6 秒，避免你一句我一句秒回刷屏。'
+    description: '小汐两次接话至少隔几秒（被 @ 或叫名字可突破）；默认 6 秒，避免你一句我一句秒回刷屏。'
   },
   groupHourlyQuotaMin: {
-    label: '每小时随机额度·最少',
+    label: '自主发言额度·最少（每小时）',
     type: 'number',
     min: 0,
     max: 20,
     unit: '条',
     default: 0,
-    description: '每个整点小时随机给一个群聊额度（笨鱼发言 + 叫姐姐合计）；这里是最少几条。默认 0：遇到 0 的整点她们不主动说话，@ 仍会回。'
+    description: '每个整点小时随机给小汐一份「自主发言」额度（回姐姐的话、私聊后去群里冒泡等；回机主不占额度）；这里是最少几条，默认 0。'
   },
   groupHourlyQuotaMax: {
-    label: '每小时随机额度·最多',
+    label: '自主发言额度·最多（每小时）',
     type: 'number',
     min: 0,
     max: 20,
     unit: '条',
     default: 10,
-    description: '每个整点小时随机额度的上限；默认 10。整点重新随机，笨鱼会知道本小时还剩几条、离整点还有多久。'
+    description: '每个整点小时自主发言额度的上限；默认 10。整点重新随机，小汐会知道本小时还剩几条、离整点还有多久。'
   },
   groupReplyDelayMinSeconds: {
     label: '回复随机延迟·最少',
@@ -79,8 +88,8 @@ const FIELD_CATALOG = {
     min: 0,
     max: 30,
     unit: '秒',
-    default: 2,
-    description: '群里回复前随机等几秒再发（从你的消息到达开始算）；默认最少 2 秒，增加真人感。生成慢就不额外等。'
+    default: 3,
+    description: '群里回复前随机等几秒再发（从最新触发消息到达开始算，生成耗时抵扣）；默认最少 3 秒，增加真人感。'
   },
   groupReplyDelayMaxSeconds: {
     label: '回复随机延迟·最多',
@@ -124,22 +133,6 @@ const FIELD_CATALOG = {
     default: false,
     description: '开启后笨鱼偶尔会接姐姐机器人的话；受下方冷却时间、连回次数、每日上限与机主活跃窗口约束，防止两个机器人无限互刷。'
   },
-  sisterBotAppId: {
-    label: '姐姐的 QQ 机器人 AppID',
-    type: 'text',
-    maxLength: 64,
-    description: '群聊里写 @姐姐 会被转成对姐姐机器人的提及；留空则关闭互聊。',
-    placeholder: '填姐姐的机器人 AppID；留空 = 不启用'
-  },
-  sisterInviteCooldownSeconds: {
-    label: '两次叫姐姐最小间隔',
-    type: 'number',
-    min: 0,
-    max: 1800,
-    unit: '秒',
-    default: 45,
-    description: '笨鱼两次用 @姐姐 把话递给她至少隔几秒；姐姐只在被叫到时开口，所以这直接决定她出现的频率；默认 45 秒。'
-  },
   groupBotChatCooldownSeconds: {
     label: '两次回机器人最小间隔',
     type: 'number',
@@ -147,16 +140,16 @@ const FIELD_CATALOG = {
     max: 600,
     unit: '秒',
     default: 45,
-    description: '两次回复机器人之间至少间隔多少秒（它们彼此回话的冷却）；0 = 不限制。避免两个机器人你一句我一句秒回刷屏。'
+    description: '小汐两次回姐姐的话之间至少隔多少秒（它们彼此回话的冷却）；0 = 不限制。避免两个机器人你一句我一句秒回刷屏。'
   },
-  sisterInviteChancePercent: {
-    label: '随机叫姐姐的概率',
+  groupSisterCallChancePercent: {
+    label: '顺口叫姐姐的概率',
     type: 'number',
     min: 0,
     max: 100,
     unit: '%',
     default: 40,
-    description: '笨鱼每次群聊回复时，大约有这么多概率顺手用 @姐姐 把话递给她（受叫姐姐冷却与每小时额度约束）；机主叫姐姐时必定递；默认 40%。'
+    description: '每轮群聊回复随机提示小汐「这轮可以顺口叫上姐姐」（直接写「姐姐」，不用 @）；姐姐也能收到你的消息；默认 40%。'
   },
   groupPrivateChimePercent: {
     label: '私聊后去群里冒泡的概率',
@@ -165,7 +158,7 @@ const FIELD_CATALOG = {
     max: 100,
     unit: '%',
     default: 30,
-    description: '机主私聊笨鱼后，笨鱼随机到群里发一句（纯代码挑模板，不泄露私聊内容；消耗当小时额度）；默认 30%，0 = 关闭。'
+    description: '机主私聊小汐后，小汐随机到群里跟姐姐说一嘴刚聊了什么（会把私聊原话截一段；消耗当小时自主额度）；默认 30%，0 = 关闭。'
   },
   groupBotChatHumanWindowMinutes: {
     label: '机主最近多少分钟在群里说过话才允许互聊',
@@ -274,19 +267,25 @@ const GROUPS = [
     key: 'group',
     title: '群聊行为',
     icon: ICON_PATHS.chat,
-    hint: '群聊里什么时候回、回得多快、带多少上下文、新消息怎么处理。默认不用 @：按在线状态、发言间隔与每小时随机额度动态接话。',
+    hint: '群聊里什么时候回、回得多快、带多少上下文、新消息怎么处理。默认不用 @：她们都能收到你说话，按间隔/随机延迟/在线状态动态回你。',
     blocks: [
-      { type: 'subhead', title: '回复节奏（按在线状态与发言频率动态调整）', hint: '你 @ 它们不受冷却/额度限制；普通聊天按间隔与每小时随机额度来' },
+      { type: 'subhead', title: '回你的节奏', hint: '@ 或叫名字（「小汐」「知夏」）必回；普通消息按间隔，偶尔"在忙/不想回"' },
       {
         type: 'fields',
         layout: 'cols-2',
-        keys: ['groupReplyCooldownSeconds', 'groupRequireMention', 'groupAsOwner']
+        keys: ['groupReplyCooldownSeconds', 'groupHumanSkipPercent', 'groupReplyDelayMinSeconds', 'groupReplyDelayMaxSeconds']
       },
-      { type: 'subhead', title: '每小时随机额度与真人感延迟', hint: '每个整点随机 0~10 条额度；笨鱼知道本小时还剩几条、离整点还有多久' },
+      { type: 'subhead', title: '群聊行为与上下文', hint: '' },
       {
         type: 'fields',
         layout: 'cols-2',
-        keys: ['groupHourlyQuotaMin', 'groupHourlyQuotaMax', 'groupReplyDelayMinSeconds', 'groupReplyDelayMaxSeconds']
+        keys: ['groupRequireMention', 'groupAsOwner', 'groupHistoryLimit', 'messageHandlingMode']
+      },
+      { type: 'subhead', title: '小汐的自主发言额度（每小时随机）', hint: '只用于她主动说话：回姐姐的话、私聊后去群里冒泡等；回你不占额度。姐姐的额度由她自己的插件单独算' },
+      {
+        type: 'fields',
+        layout: 'cols-2',
+        keys: ['groupHourlyQuotaMin', 'groupHourlyQuotaMax']
       },
       { type: 'subhead', title: '上下文与消息处理', hint: '' },
       {
@@ -300,16 +299,14 @@ const GROUPS = [
     key: 'sister',
     title: '机器人互聊（姐姐）',
     icon: ICON_PATHS.bot,
-    hint: '姐姐只在被叫到时开口：你在群里叫「姐姐」/问姐姐时，笨鱼一定把话递给她；平时笨鱼按概率随机叫她。这里控制叫她的频率与概率、两个机器人彼此回话的冷却，以及私聊后去群里冒泡的概率。',
+    hint: '小汐和知夏（姐姐）是平等的两个机器人：都能收到你发的群消息、各算各的每小时额度。小汐黏姐姐、知夏宠妹妹——小汐会顺口叫姐姐，姐姐回她的话也占小汐的自主额度。',
     blocks: [
-      { type: 'fields', layout: 'cols-2', keys: ['groupReplyBots', 'sisterBotAppId'] },
-      { type: 'subhead', title: '叫姐姐与互聊节奏', hint: '下面几项控制姐姐出现频率与机器人互聊' },
+      { type: 'fields', layout: 'cols-2', keys: ['groupReplyBots', 'groupSisterCallChancePercent'] },
+      { type: 'subhead', title: '互聊与私聊冒泡', hint: '控制小汐回姐姐的话、以及私聊后去群里跟姐姐"告状"的节奏' },
       {
         type: 'fields',
         layout: 'bot-num',
         keys: [
-          'sisterInviteCooldownSeconds',
-          'sisterInviteChancePercent',
           'groupBotChatCooldownSeconds',
           'groupBotChatHumanWindowMinutes',
           'groupBotChatChancePercent',

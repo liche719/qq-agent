@@ -41,21 +41,20 @@ public class AgentSettingsService {
     public static final String KEY_TOOL_PROGRESS_ENABLED = "toolProgressEnabled";
     public static final String KEY_REPLY_SPLIT_ENABLED = "replySplitEnabled";
     public static final String KEY_STREAMING_ENABLED = "streamingEnabled";
-    public static final String KEY_SISTER_BOT_APP_ID = "sisterBotAppId";
     public static final String KEY_GROUP_REPLY_BOTS = "groupReplyBots";
     public static final String KEY_GROUP_BOT_COOLDOWN = "groupBotChatCooldownSeconds";
     public static final String KEY_GROUP_BOT_HUMAN_WINDOW = "groupBotChatHumanWindowMinutes";
     public static final String KEY_GROUP_BOT_CHANCE = "groupBotChatChancePercent";
-    /** 内部自动学习项（不在设置页暴露）：姐姐在群里的 member_openid，用于把 @姐姐 转成 QQ 官方提及 */
-    public static final String KEY_SISTER_MEMBER_OPENID = "sisterMemberOpenid";
     public static final String KEY_GROUP_REPLY_COOLDOWN = "groupReplyCooldownSeconds";
     public static final String KEY_GROUP_HOURLY_QUOTA_MIN = "groupHourlyQuotaMin";
     public static final String KEY_GROUP_HOURLY_QUOTA_MAX = "groupHourlyQuotaMax";
     public static final String KEY_GROUP_REPLY_DELAY_MIN = "groupReplyDelayMinSeconds";
     public static final String KEY_GROUP_REPLY_DELAY_MAX = "groupReplyDelayMaxSeconds";
-    public static final String KEY_SISTER_INVITE_COOLDOWN = "sisterInviteCooldownSeconds";
-    public static final String KEY_SISTER_INVITE_CHANCE = "sisterInviteChancePercent";
     public static final String KEY_GROUP_PRIVATE_CHIME = "groupPrivateChimePercent";
+    /** 顺口叫姐姐/妹妹的概率（%）：每轮随机提示词注入；直接写称呼，不用 @ */
+    public static final String KEY_GROUP_SISTER_CALL_CHANCE = "groupSisterCallChancePercent";
+    /** 普通群消息（没 @/没叫名字）偶尔不想回的概率（%）：模拟"在忙/不想回" */
+    public static final String KEY_GROUP_HUMAN_SKIP = "groupHumanSkipPercent";
 
     public static final String MODE_INTERRUPT = "interrupt";
     public static final String MODE_QUEUE = "queue";
@@ -73,22 +72,22 @@ public class AgentSettingsService {
     private static final int DEFAULT_GROUP_REPLY_COOLDOWN = 6;
     private static final int DEFAULT_GROUP_HOURLY_QUOTA_MIN = 0;
     private static final int DEFAULT_GROUP_HOURLY_QUOTA_MAX = 10;
-    private static final int DEFAULT_GROUP_REPLY_DELAY_MIN = 2;
+    private static final int DEFAULT_GROUP_REPLY_DELAY_MIN = 3;
     private static final int DEFAULT_GROUP_REPLY_DELAY_MAX = 10;
-    private static final int DEFAULT_SISTER_INVITE_COOLDOWN = 45;
-    private static final int DEFAULT_SISTER_INVITE_CHANCE = 40;
     private static final int DEFAULT_GROUP_PRIVATE_CHIME = 30;
+    private static final int DEFAULT_GROUP_SISTER_CALL_CHANCE = 40;
+    private static final int DEFAULT_GROUP_HUMAN_SKIP = 10;
 
     private static final Set<String> KNOWN_KEYS = Set.of(
             KEY_PERSONA, KEY_GROUP_PROMPT, KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER,
             KEY_GROUP_HISTORY_LIMIT, KEY_MESSAGE_HANDLING_MODE,
             KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS,
             KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED,
-            KEY_SISTER_BOT_APP_ID, KEY_GROUP_REPLY_BOTS, KEY_GROUP_BOT_COOLDOWN,
-            KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE, KEY_SISTER_MEMBER_OPENID,
+            KEY_GROUP_REPLY_BOTS, KEY_GROUP_BOT_COOLDOWN,
+            KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE,
             KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX,
             KEY_GROUP_REPLY_DELAY_MIN, KEY_GROUP_REPLY_DELAY_MAX,
-            KEY_SISTER_INVITE_COOLDOWN, KEY_SISTER_INVITE_CHANCE, KEY_GROUP_PRIVATE_CHIME);
+            KEY_GROUP_PRIVATE_CHIME, KEY_GROUP_SISTER_CALL_CHANCE, KEY_GROUP_HUMAN_SKIP);
 
     private final AgentSettingRepository repository;
     private final ZoneId zone;
@@ -198,16 +197,6 @@ public class AgentSettingsService {
         return parseOpenidSet(text(KEY_ALLOWED_GROUP_OPENIDS, defaultAllowedGroupOpenids), true);
     }
 
-    /** 姐姐（另一个机器人）的 QQ AppID：群聊里 @姐姐 占位符会转成对她的提及 */
-    public String sisterBotAppId() {
-        return text(KEY_SISTER_BOT_APP_ID, "");
-    }
-
-    /** 姐姐在群里的 member_openid（从她的消息自动学习并持久化；也可手工覆盖） */
-    public String sisterBotMemberOpenid() {
-        return text(KEY_SISTER_MEMBER_OPENID, "");
-    }
-
     /** 群里两次接话的最小间隔（秒）；被 @ 点名可突破；0 = 不限 */
     public int groupReplyCooldownSeconds() {
         return intValue(KEY_GROUP_REPLY_COOLDOWN, DEFAULT_GROUP_REPLY_COOLDOWN, 0, 120);
@@ -235,19 +224,19 @@ public class AgentSettingsService {
         return Math.max(min, intValue(KEY_GROUP_REPLY_DELAY_MAX, DEFAULT_GROUP_REPLY_DELAY_MAX, 0, 60));
     }
 
-    /** 两次叫姐姐（@姐姐 把话递给她）的最小间隔（秒）；0 = 不限 */
-    public int sisterInviteCooldownSeconds() {
-        return intValue(KEY_SISTER_INVITE_COOLDOWN, DEFAULT_SISTER_INVITE_COOLDOWN, 0, 1800);
-    }
-
-    /** 笨鱼每次群聊回复随机叫姐姐的概率（%）；0 = 只在机主叫姐姐时叫；默认 40 */
-    public int sisterInviteChancePercent() {
-        return intValue(KEY_SISTER_INVITE_CHANCE, DEFAULT_SISTER_INVITE_CHANCE, 0, 100);
-    }
-
-    /** 机主私聊后，笨鱼随机到群里冒泡的概率（%）；0 = 关闭；默认 30 */
+    /** 机主私聊后，笨鱼随机到群里冒泡（说一嘴私聊内容）的概率（%）；0 = 关闭；默认 30 */
     public int groupPrivateChimePercent() {
         return intValue(KEY_GROUP_PRIVATE_CHIME, DEFAULT_GROUP_PRIVATE_CHIME, 0, 100);
+    }
+
+    /** 每轮群聊回复随机"顺口叫姐姐"的提示概率（%）；直接写「姐姐」，不用 @；默认 40 */
+    public int groupSisterCallChancePercent() {
+        return intValue(KEY_GROUP_SISTER_CALL_CHANCE, DEFAULT_GROUP_SISTER_CALL_CHANCE, 0, 100);
+    }
+
+    /** 普通群消息（没 @/没叫名字）随机不回的概率（%）：模拟在忙/不想回；@ 或叫名字必回；默认 10 */
+    public int groupHumanSkipPercent() {
+        return intValue(KEY_GROUP_HUMAN_SKIP, DEFAULT_GROUP_HUMAN_SKIP, 0, 50);
     }
 
     /** 是否允许接另一个机器人的消息（受下方冷却/在线窗口约束） */
@@ -330,13 +319,14 @@ public class AgentSettingsService {
                 KEY_PERSONA, KEY_GROUP_PROMPT,
                 KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER, KEY_GROUP_HISTORY_LIMIT,
                 KEY_MESSAGE_HANDLING_MODE,
-                KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX,
+                KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_HUMAN_SKIP,
+                KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX,
                 KEY_GROUP_REPLY_DELAY_MIN, KEY_GROUP_REPLY_DELAY_MAX,
                 KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED, KEY_TOOL_PROGRESS_ENABLED,
                 KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS,
-                KEY_SISTER_BOT_APP_ID, KEY_GROUP_REPLY_BOTS, KEY_SISTER_INVITE_COOLDOWN,
-                KEY_SISTER_INVITE_CHANCE, KEY_GROUP_BOT_COOLDOWN,
-                KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE, KEY_GROUP_PRIVATE_CHIME};
+                KEY_GROUP_REPLY_BOTS, KEY_GROUP_BOT_COOLDOWN,
+                KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE,
+                KEY_GROUP_PRIVATE_CHIME, KEY_GROUP_SISTER_CALL_CHANCE};
         for (String key : keys) {
             items.add(item(key));
         }
@@ -388,16 +378,25 @@ public class AgentSettingsService {
             case KEY_GROUP_REPLY_COOLDOWN -> {
                 item.put("label", "两次回复最小间隔");
                 item.put("type", "number");
-                item.put("description", "群里两次接话至少隔几秒（@ 点名可突破）；默认 6 秒，避免你一句我一句秒回刷屏");
+                item.put("description", "笨鱼两次接话至少隔几秒（@ 或叫名字可突破）；默认 6 秒，避免你一句我一句秒回刷屏");
                 item.put("min", 0);
                 item.put("max", 120);
                 item.put("value", groupReplyCooldownSeconds());
                 item.put("defaultValue", DEFAULT_GROUP_REPLY_COOLDOWN);
             }
+            case KEY_GROUP_HUMAN_SKIP -> {
+                item.put("label", "普通消息偶尔不回的概率（%）");
+                item.put("type", "number");
+                item.put("description", "没 @ 她、也没叫名字的普通群消息，有这么多概率这轮就不接（像在忙/不想回）；@ 或叫名字必回；默认 10");
+                item.put("min", 0);
+                item.put("max", 50);
+                item.put("value", groupHumanSkipPercent());
+                item.put("defaultValue", DEFAULT_GROUP_HUMAN_SKIP);
+            }
             case KEY_GROUP_HOURLY_QUOTA_MIN -> {
                 item.put("label", "每小时随机额度·最少");
                 item.put("type", "number");
-                item.put("description", "每个整点小时随机给一个群聊额度（笨鱼发言 + 叫姐姐合计）；这里是最少几条，默认 0（遇到 0 的整点她们就不主动说话，@ 仍会回）");
+                item.put("description", "每个整点小时随机给一个「自主发言」额度（回姐姐的话、私聊冒泡等；回机主不占额度）；这里是最少几条，默认 0");
                 item.put("min", 0);
                 item.put("max", 20);
                 item.put("value", groupHourlyQuotaMin());
@@ -406,7 +405,7 @@ public class AgentSettingsService {
             case KEY_GROUP_HOURLY_QUOTA_MAX -> {
                 item.put("label", "每小时随机额度·最多");
                 item.put("type", "number");
-                item.put("description", "每个整点小时随机额度的上限；默认 10。整点重新随机，笨鱼会知道自己还剩几条、离整点还有多久");
+                item.put("description", "每个整点小时自主发言额度的上限；默认 10。整点重新随机，笨鱼会知道自己还剩几条、离整点还有多久");
                 item.put("min", 0);
                 item.put("max", 20);
                 item.put("value", groupHourlyQuotaMax());
@@ -415,7 +414,7 @@ public class AgentSettingsService {
             case KEY_GROUP_REPLY_DELAY_MIN -> {
                 item.put("label", "回复随机延迟·最少");
                 item.put("type", "number");
-                item.put("description", "群里回复前随机等几秒再发（从你的消息到达开始算）；默认最少 2 秒，制造真人感");
+                item.put("description", "群里回复前随机等几秒再发（从最新触发消息到达开始算，生成耗时抵扣）；默认最少 3 秒，制造真人感");
                 item.put("min", 0);
                 item.put("max", 30);
                 item.put("value", groupReplyDelayMinSeconds());
@@ -493,29 +492,12 @@ public class AgentSettingsService {
                 item.put("value", streamingEnabled());
                 item.put("defaultValue", defaultStreamingEnabled);
             }
-            case KEY_SISTER_BOT_APP_ID -> {
-                item.put("label", "姐姐的机器人 AppID");
-                item.put("type", "text");
-                item.put("description", "群里回复里写「@姐姐」时会转成对她的提及（她用 requireMention=true 时需要这个）；留空=不启用");
-                item.put("maxLength", MAX_APP_ID_CHARS);
-                item.put("value", sisterBotAppId());
-                item.put("defaultValue", "");
-            }
             case KEY_GROUP_REPLY_BOTS -> {
                 item.put("label", "允许接另一个机器人的话");
                 item.put("type", "boolean");
                 item.put("description", "开启后笨鱼偶尔会回姐姐的话；受下面冷却/连回次数/每日上限/机主活跃窗口约束，防止无限互刷");
                 item.put("value", groupReplyBots());
                 item.put("defaultValue", DEFAULT_GROUP_REPLY_BOTS);
-            }
-            case KEY_SISTER_INVITE_COOLDOWN -> {
-                item.put("label", "两次叫姐姐最小间隔");
-                item.put("type", "number");
-                item.put("description", "笨鱼两次用 @姐姐 把话递给她至少隔几秒；姐姐只在这时（或你直接 @ 她）开口，所以这直接决定她出现的频率；默认 90 秒");
-                item.put("min", 0);
-                item.put("max", 1800);
-                item.put("value", sisterInviteCooldownSeconds());
-                item.put("defaultValue", DEFAULT_SISTER_INVITE_COOLDOWN);
             }
             case KEY_GROUP_BOT_COOLDOWN -> {
                 item.put("label", "两次回机器人最小间隔（秒）");
@@ -526,19 +508,19 @@ public class AgentSettingsService {
                 item.put("value", groupBotChatCooldownSeconds());
                 item.put("defaultValue", DEFAULT_GROUP_BOT_COOLDOWN);
             }
-            case KEY_SISTER_INVITE_CHANCE -> {
-                item.put("label", "随机叫姐姐的概率（%）");
+            case KEY_GROUP_SISTER_CALL_CHANCE -> {
+                item.put("label", "顺口叫姐姐的概率（%）");
                 item.put("type", "number");
-                item.put("description", "笨鱼每次群聊回复时，大约有这么多概率顺手用 @姐姐 把话递给她（受叫姐姐冷却与每小时额度约束）；机主叫姐姐时必定递；默认 40");
+                item.put("description", "每轮群聊回复随机提示笨鱼「这轮可以顺口叫上姐姐」（直接写「姐姐」，不用 @）；她也会收到你的消息，叫不叫都会看到；默认 40");
                 item.put("min", 0);
                 item.put("max", 100);
-                item.put("value", sisterInviteChancePercent());
-                item.put("defaultValue", DEFAULT_SISTER_INVITE_CHANCE);
+                item.put("value", groupSisterCallChancePercent());
+                item.put("defaultValue", DEFAULT_GROUP_SISTER_CALL_CHANCE);
             }
             case KEY_GROUP_PRIVATE_CHIME -> {
                 item.put("label", "私聊后去群里冒泡的概率（%）");
                 item.put("type", "number");
-                item.put("description", "机主私聊笨鱼后，笨鱼随机到群里发一句（内容由代码从模板里挑，不会泄露私聊内容；消耗当小时额度）；默认 30，0=关闭");
+                item.put("description", "机主私聊笨鱼后，笨鱼随机到群里说一嘴刚聊了什么（会把私聊里你的原话截一段给姐姐看；消耗当小时自主额度）；默认 30，0=关闭");
                 item.put("min", 0);
                 item.put("max", 100);
                 item.put("value", groupPrivateChimePercent());
@@ -577,20 +559,6 @@ public class AgentSettingsService {
             case KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS -> {
                 return clipText(String.valueOf(value), MAX_OPENID_TEXT_CHARS, "白名单");
             }
-            case KEY_SISTER_BOT_APP_ID -> {
-                String text = String.valueOf(value).strip();
-                if (text.length() > MAX_APP_ID_CHARS) {
-                    throw new IllegalArgumentException("AppID 太长了");
-                }
-                return text;
-            }
-            case KEY_SISTER_MEMBER_OPENID -> {
-                String text = String.valueOf(value).strip();
-                if (text.length() > MAX_APP_ID_CHARS) {
-                    throw new IllegalArgumentException("member_openid 太长了");
-                }
-                return text;
-            }
             case KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER, KEY_GROUP_REPLY_BOTS,
                     KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED -> {
                 if (value instanceof String text && text.isBlank()) {
@@ -605,7 +573,7 @@ public class AgentSettingsService {
                 return String.valueOf(clampHistoryLimit(parseInt(value)));
             }
             case KEY_GROUP_BOT_COOLDOWN, KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE,
-                    KEY_GROUP_REPLY_COOLDOWN, KEY_SISTER_INVITE_COOLDOWN, KEY_SISTER_INVITE_CHANCE,
+                    KEY_GROUP_REPLY_COOLDOWN, KEY_GROUP_SISTER_CALL_CHANCE, KEY_GROUP_HUMAN_SKIP,
                     KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX,
                     KEY_GROUP_REPLY_DELAY_MIN, KEY_GROUP_REPLY_DELAY_MAX, KEY_GROUP_PRIVATE_CHIME -> {
                 if (value instanceof String text && text.isBlank()) {
@@ -618,8 +586,8 @@ public class AgentSettingsService {
                     case KEY_GROUP_BOT_COOLDOWN -> { min = 0; max = 600; }
                     case KEY_GROUP_BOT_HUMAN_WINDOW -> { min = 0; max = 1440; }
                     case KEY_GROUP_REPLY_COOLDOWN -> { min = 0; max = 120; }
-                    case KEY_SISTER_INVITE_COOLDOWN -> { min = 0; max = 1800; }
-                    case KEY_SISTER_INVITE_CHANCE -> { min = 0; max = 100; }
+                    case KEY_GROUP_SISTER_CALL_CHANCE -> { min = 0; max = 100; }
+                    case KEY_GROUP_HUMAN_SKIP -> { min = 0; max = 50; }
                     case KEY_GROUP_HOURLY_QUOTA_MIN, KEY_GROUP_HOURLY_QUOTA_MAX -> { min = 0; max = 20; }
                     case KEY_GROUP_REPLY_DELAY_MIN -> { min = 0; max = 30; }
                     case KEY_GROUP_REPLY_DELAY_MAX -> { min = 0; max = 60; }

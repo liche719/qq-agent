@@ -234,8 +234,6 @@ public class QqChannel implements ChatChannel {
     private final ConcurrentMap<String, java.util.Deque<String>> ownMessageIds = new ConcurrentHashMap<>();
     /** 群会话 → 自己的群 member_openid（从自己消息回显学习，用来识别别人 @ 自己） */
     private final ConcurrentMap<String, String> selfMemberOpenids = new ConcurrentHashMap<>();
-    /** 群会话 → 姐姐的群 member_openid（从她的消息学习；用于 @姐姐 转官方提及） */
-    private final ConcurrentMap<String, String> sisterMemberOpenids = new ConcurrentHashMap<>();
     /** 群会话 → 已知人类成员的 member_openid（@ 排除法用：不是姐姐、不是人类，才是笨鱼） */
     private final ConcurrentMap<String, java.util.Set<String>> humanMemberOpenids = new ConcurrentHashMap<>();
     /** 群会话 → 本轮触发消息到达时间：用于"随机 2~10 秒内回复"的真人感延迟（只对第一条发出的消息生效） */
@@ -881,9 +879,6 @@ public class QqChannel implements ChatChannel {
                 log.debug("[qq] ignore own group echo group={} msg={}", message.groupOpenid(), message.messageId());
                 return;
             }
-            if (!message.memberOpenid().isBlank()) {
-                rememberSisterMember(conversationId, message.memberOpenid());
-            }
         } else {
             if (!message.memberOpenid().isBlank()) {
                 humanMemberOpenids.computeIfAbsent(conversationId,
@@ -908,13 +903,14 @@ public class QqChannel implements ChatChannel {
             groupHistoryStore.record(conversationId, message.messageId(), speaker, content, message.bot());
         }
         learnSelfMemberFromMentions(data, conversationId);
+        boolean namedSelf = content.contains("小汐") || content.contains("知汐") || content.contains("笨鱼");
         boolean mentioned = atEvent || mentionsSelf(data, conversationId)
-                || (message.bot() && content.contains("笨鱼"));
+                || (message.bot() && namedSelf);
         boolean requireMention = agentSettingsService != null
                 ? agentSettingsService.groupRequireMention() : groupRequireMention;
         boolean addressed;
         if (message.bot()) {
-            // 另一个机器人：受互聊闸门约束（在线窗口/冷却/连回上限/每日上限/每分钟上限/随机概率）
+            // 另一个机器人（姐姐）：受互聊闸门约束（在线窗口/冷却/本小时自主额度/随机概率）
             if (groupChatGovernor == null) {
                 addressed = false;
             } else {
@@ -932,18 +928,17 @@ public class QqChannel implements ChatChannel {
                         data.path("mentions").toString(), clipForLog(content, 80));
             }
             boolean mentionsSomeoneElse = hasOtherMention(data, conversationId);
-            if (mentionsSomeoneElse && !mentioned) {
-                // 机主明确 @ 了别人（姐姐/其他成员）且没叫笨鱼：让被叫的人回，笨鱼不抢答
+            if (mentionsSomeoneElse && !mentioned && !namedSelf) {
+                // 机主明确 @ 了别的成员且没叫小汐：不抢答（让被 @ 的人回）
                 addressed = false;
-                log.info("[qq] group human msg @someone else -> 笨鱼不抢答 group={} content={}",
+                log.info("[qq] group human msg @someone else -> 小汐不抢答 group={} content={}",
                         message.groupOpenid(), clipForLog(content, 60));
-            } else if (!mentioned && requireMention) {
+            } else if (!mentioned && !namedSelf && requireMention) {
                 addressed = false;
             } else if (groupChatGovernor != null) {
-                // 动态节奏：普通消息受冷却/每小时额度约束；被 @ 或直接叫名字（「笨鱼」「姐姐」）算点名，直接放行
-                boolean calledByName = content.contains("笨鱼") || content.contains("姐姐");
+                // 回机主不占自主额度：@ 或叫名字必回；普通消息按间隔 + 少量"不想回/在忙"随机
                 com.liche.qqagent.agent.GroupChatGovernor.Decision decision =
-                        groupChatGovernor.tryAcquireHumanReply(conversationId, mentioned || calledByName);
+                        groupChatGovernor.tryAcquireHumanReply(conversationId, mentioned || namedSelf);
                 addressed = decision.allowed();
                 if (!addressed) {
                     log.info("[qq] group human msg paced out group={} member={} mentioned={} reason={} content={}",
@@ -1743,7 +1738,7 @@ public class QqChannel implements ChatChannel {
         if (text != null && text.length() > effectiveLimit) {
             return sendLongMessage(userId, replyToMsgId, text);
         }
-        boolean useMarkdown = looksLikeMarkdown(text) || needsMarkdownForMention(text);
+        boolean useMarkdown = looksLikeMarkdown(text);
         return sendPassive(userId, replyToMsgId, text, useMarkdown);
     }
 
@@ -1756,8 +1751,7 @@ public class QqChannel implements ChatChannel {
         if (labeledPages.size() > 1) {
             firstPage += "\n\n发送“继续”查看下一页。";
         }
-        if (!sendPassive(userId, replyToMsgId, firstPage,
-                looksLikeMarkdown(firstPage) || needsMarkdownForMention(firstPage))) {
+        if (!sendPassive(userId, replyToMsgId, firstPage, looksLikeMarkdown(firstPage))) {
             log.warn("[qq] long message delivery failed user={} part=1 total={}", userId, parts.size());
             return false;
         }
@@ -1778,25 +1772,18 @@ public class QqChannel implements ChatChannel {
         return QqTexts.markdownLike(text, markdownMaxChars);
     }
 
-    /** 群聊 @ 提及（qqbot-at-user / 旧标记）只有 markdown 消息（msg_type=2）才会被 QQ 解析 */
-    private static boolean needsMarkdownForMention(String text) {
-        return text != null && (text.contains("qqbot-at-user") || text.contains("<@!"));
-    }
-
     /**
-     * 这条群消息有没有 @ 笨鱼（2026-12-15 重做）。
+     * 这条群消息有没有 @ 小汐（2026-12-15 第四版）。
      *
-     * <p>实测（2026-12-15 20:36 群事件）：QQ 全量模式的 {@code mentions[]} 带 {@code is_you}（给笨鱼的那条是 true）
-     * 和 {@code member_openid}；正文里的 @ 标记是 {@code <@member_openid>}（不是 appId）。
-     * 判定顺序：① {@code addressedToSelf}（is_you / appId / openid / 正文标记）② 自己学到的 member_openid
-     * ③ 如果平台没给 is_you 字段，才用排除法（排除姐姐、已知人类、自己后剩下的 @ 算叫笨鱼）。
+     * <p>QQ 全量模式的 {@code mentions[]} 带 {@code is_you}（给小汐的那条是 true）和 {@code member_openid}；
+     * 正文里的 @ 标记是 {@code <@member_openid>}（不是 appId）。判定：① addressedToSelf（is_you/appId/openid/正文标记）
+     * ② 自己学到的 member_openid ③ 平台没给 is_you 时才用排除法（排除自己、已知人类后剩下的 @ 算叫小汐）。
      */
     private boolean mentionsSelf(JsonNode data, String conversationId) {
         if (QqMessageMapper.addressedToSelf(data, selfOpenid, appId)) {
             return true;
         }
         String self = selfMemberOpenids.get(conversationId);
-        String sister = knownSisterMember(conversationId);
         java.util.Set<String> humans = humanMemberOpenids.getOrDefault(conversationId, java.util.Set.of());
         if (self != null && !self.isBlank()) {
             if (data.path("content").asText("").contains("<@" + self + ">")) {
@@ -1822,11 +1809,10 @@ public class QqChannel implements ChatChannel {
         if (platformMarkedIsYou) {
             return false; // 平台明确标了 is_you（没标我就是没叫我）
         }
-        // 平台没给 is_you 时的兜底：排除法
         java.util.regex.Matcher matcher = MENTION_MARKER.matcher(data.path("content").asText(""));
         while (matcher.find()) {
             String token = matcher.group(1);
-            if ("all".equals(token) || token.equals(sister) || humans.contains(token)
+            if ("all".equals(token) || humans.contains(token)
                     || token.equals(appId) || token.equals(selfOpenid)) {
                 continue;
             }
@@ -1837,7 +1823,7 @@ public class QqChannel implements ChatChannel {
             if (mid.isBlank()) {
                 mid = mention.path("id").asText("");
             }
-            if (mid.isBlank() || "all".equals(mid) || mid.equals(sister) || humans.contains(mid)
+            if (mid.isBlank() || "all".equals(mid) || humans.contains(mid)
                     || mid.equals(appId) || mid.equals(selfOpenid)) {
                 continue;
             }
@@ -1847,8 +1833,8 @@ public class QqChannel implements ChatChannel {
     }
 
     /**
-     * 机主这条消息是不是明确 @ 了别人（比如姐姐）而不是笨鱼：用于"别抢答"。
-     * 只有平台标了 is_you 或我们能认出所有被 @ 的人时才能确定；拿不准就当没有（宁可接话也别装没听见）。
+     * 机主这条消息是不是明确 @ 了别人而不是小汐：用于"别抢答"。
+     * 平台标了 is_you 时最准；拿不准就当没有（宁可接话也别装没听见）。
      */
     private boolean hasOtherMention(JsonNode data, String conversationId) {
         boolean any = !data.path("mentions").isEmpty()
@@ -1857,12 +1843,11 @@ public class QqChannel implements ChatChannel {
             return false;
         }
         if (QqMessageMapper.addressedToSelf(data, selfOpenid, appId)) {
-            return false; // 也 @ 了笨鱼 → 不算"只叫别人"
+            return false;
         }
         boolean platformMarked = false;
         boolean selfFound = false;
         String self = selfMemberOpenids.get(conversationId);
-        String sister = knownSisterMember(conversationId);
         java.util.Set<String> humans = humanMemberOpenids.getOrDefault(conversationId, java.util.Set.of());
         for (JsonNode mention : data.path("mentions")) {
             if (mention.has("is_you")) {
@@ -1876,37 +1861,34 @@ public class QqChannel implements ChatChannel {
             if (mid.isBlank()) {
                 mid = mention.path("id").asText("");
             }
-            if ((self != null && self.equals(mid)) || mid.equals(sister) || humans.contains(mid)
+            if ((self != null && self.equals(mid)) || humans.contains(mid)
                     || mid.equals(appId) || mid.equals(selfOpenid)) {
                 if (self != null && self.equals(mid)) {
                     selfFound = true;
                 }
             } else {
-                // 认不出的成员：可能是姐姐（还没学到她的 id）→ 不能确定就是别人
-                return false;
+                return false; // 认不出的成员（可能是姐姐）→ 不抢答判断不了，就当没 @ 别人
             }
         }
         if (platformMarked) {
             return !selfFound;
         }
-        // 没 is_you 也没 mentions：只有正文标记时，能用排除法确定才返回 true
         java.util.regex.Matcher matcher = MENTION_MARKER.matcher(data.path("content").asText(""));
         while (matcher.find()) {
             String token = matcher.group(1);
             if ("all".equals(token)) {
                 continue;
             }
-            if ((self != null && self.equals(token))) {
+            if (self != null && self.equals(token)) {
                 selfFound = true;
-            } else if (!token.equals(sister) && !humans.contains(token)
-                    && !token.equals(appId) && !token.equals(selfOpenid)) {
+            } else if (!humans.contains(token) && !token.equals(appId) && !token.equals(selfOpenid)) {
                 return false;
             }
         }
-        return selfFound ? false : true;
+        return !selfFound;
     }
 
-    /** 平台标了 is_you 的 mention 就是笨鱼自己：顺手记下自己的群 member_openid（识别别人 @ 自己用） */
+    /** 平台标了 is_you 的 mention 就是小汐自己：顺手记下自己的群 member_openid（识别别人 @ 自己用） */
     private void learnSelfMemberFromMentions(JsonNode data, String conversationId) {
         for (JsonNode mention : data.path("mentions")) {
             if (!mention.path("is_you").asBoolean(false)) {
@@ -1925,30 +1907,6 @@ public class QqChannel implements ChatChannel {
 
     private static final java.util.regex.Pattern MENTION_MARKER =
             java.util.regex.Pattern.compile("<@!?([0-9A-Za-z_\\-]+)>");
-
-    private String knownSisterMember(String conversationId) {
-        String sister = sisterMemberOpenids.get(conversationId);
-        if (sister == null || sister.isBlank()) {
-            sister = agentSettingsService == null ? "" : agentSettingsService.sisterBotMemberOpenid();
-        }
-        return sister == null ? "" : sister;
-    }
-
-    /** 学到姐姐的群 member_openid：内存记一份，同时持久化到设置（重启后也能直接 @姐姐） */
-    private void rememberSisterMember(String conversationId, String memberOpenid) {
-        String previous = sisterMemberOpenids.put(conversationId, memberOpenid);
-        if (memberOpenid.equals(previous)) {
-            return;
-        }
-        if (agentSettingsService != null && !memberOpenid.equals(agentSettingsService.sisterBotMemberOpenid())) {
-            try {
-                agentSettingsService.update(java.util.Map.of("sisterMemberOpenid", memberOpenid));
-                log.info("[qq] 已记录姐姐的群 member_openid：{}", memberOpenid);
-            } catch (RuntimeException exception) {
-                log.debug("[qq] 持久化姐姐 member_openid 失败：{}", exception.getMessage());
-            }
-        }
-    }
 
     private static String clipForLog(String text, int max) {
         if (text == null) {
@@ -2083,25 +2041,21 @@ public class QqChannel implements ChatChannel {
                 waitMs, targetSeconds, elapsed, conversationId);
     }
 
-    // 2026-12-15：私聊后去群里冒泡的模板（纯代码挑，不经过大模型；不带任何私聊内容）
-    private static final String[] CHIME_PLAIN = {
-            "嘿嘿，机主刚私聊我啦 🐟",
-            "刚跟机主聊完，冒个泡～",
-            "机主刚私聊我了，我先把这事儿记下 🐟",
-            "偷偷冒个泡：机主刚才找我私聊了"
-    };
-    private static final String[] CHIME_CALL_SISTER = {
-            "@姐姐 机主刚私聊我啦，嘿嘿 🐟",
-            "@姐姐 你猜机主刚跟我说了啥 🐟",
-            "@姐姐 机主刚私聊我了，我先跟你说一声～"
+    // 2026-12-15：私聊后去群里"告状"的模板（纯代码挑；会把机主私聊原话截一小段给姐姐看——群里只有机主和俩机器人）
+    private static final String[] CHIME_TEMPLATES = {
+            "姐姐～机主刚私聊我：「%s」… 你说他是不是在逗我 🐟",
+            "偷偷跟姐姐说：机主刚私聊我「%s」，我先记下了 🐟",
+            "姐姐你看，机主刚私聊我说「%s」——你怎么看？🐟",
+            "嘿嘿，机主刚私聊我「%s」，我转头就告诉姐姐 🐟"
     };
 
     /**
-     * 私聊回合结束：按 {@code groupPrivateChimePercent}（默认 30%）到群里发一句。
-     * 代码控制概率与选句；消耗当小时额度；偶尔顺口 @姐姐（受叫姐姐冷却/额度约束）。
+     * 私聊回合结束：按 {@code groupPrivateChimePercent}（默认 30%）到群里说一嘴刚聊了什么。
+     * 代码控制概率与选句；把机主私聊原话截一段（默认 36 字）引给姐姐看；消耗当小时自主额度。
      */
     @Override
-    public void maybeGroupChimeFromPrivate(String botId, String userId, boolean owner) {
+    public void maybeGroupChimeFromPrivate(String botId, String userId, boolean owner,
+                                            String privateUserText, String replyText) {
         if (!owner || agentSettingsService == null || groupChatGovernor == null) {
             return;
         }
@@ -2113,28 +2067,31 @@ public class QqChannel implements ChatChannel {
         if (groupConv == null || groupConv.isBlank()) {
             return;
         }
-        // 机主在私聊里说话 = 在线：刷新一下活跃时间（这样"叫姐姐"的在线窗口也认这次私聊）
-        groupChatGovernor.recordHumanMessage(groupConv);
-        com.liche.qqagent.agent.GroupChatGovernor.Decision quota = groupChatGovernor.tryAcquireChime(groupConv);
+        com.liche.qqagent.agent.GroupChatGovernor.Decision quota = groupChatGovernor.tryAcquireAutonomous(groupConv);
         if (!quota.allowed()) {
             log.info("[qq] private->group chime skipped group={} reason={}", groupConv, quota.reason());
             return;
         }
-        java.util.concurrent.ThreadLocalRandom rnd = java.util.concurrent.ThreadLocalRandom.current();
-        String text = null;
-        if (rnd.nextInt(100) < 40) {
-            com.liche.qqagent.agent.GroupChatGovernor.Decision invite =
-                    groupChatGovernor.grantSisterInvite(groupConv, false);
-            if (invite.allowed()) {
-                text = CHIME_CALL_SISTER[rnd.nextInt(CHIME_CALL_SISTER.length)];
-            }
-        }
-        if (text == null) {
-            groupChatGovernor.clearInviteToken(groupConv);
-            text = CHIME_PLAIN[rnd.nextInt(CHIME_PLAIN.length)];
-        }
+        String excerpt = gossipExcerpt(privateUserText);
+        String template = CHIME_TEMPLATES[java.util.concurrent.ThreadLocalRandom.current().nextInt(CHIME_TEMPLATES.length)];
+        String text = String.format(template, excerpt);
         boolean sent = sendProactive(groupConv, text, looksLikeMarkdown(text));
         log.info("[qq] private->group chime sent={} group={} text={}", sent, groupConv, text);
+    }
+
+    /** 私聊原话截一段给群里"告状"用：压平空白、去引用/媒体标记、最多 36 字 */
+    private static String gossipExcerpt(String privateUserText) {
+        if (privateUserText == null) {
+            return "（他刚跟我聊了会儿）";
+        }
+        String flat = privateUserText
+                .replaceAll("\\[历史消息[^\\]]*\\]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (flat.isBlank()) {
+            return "（他刚跟我聊了会儿）";
+        }
+        return flat.length() <= 36 ? flat : flat.substring(0, 36) + "…";
     }
 
     private String targetGroupConversation() {
@@ -2148,73 +2105,19 @@ public class QqChannel implements ChatChannel {
     }
 
     /**
-     * 2026-12-15：群聊里把模型写的 {@code @姐姐} 转成 QQ 的官方提及，把姐姐"叫进来"。
-     *
-     * <p>姐姐侧 requireMention=true（她只在被叫时开口）——所以这里的"邀请闸门"直接决定她的出现频率：
-     * 机主离线或离上次叫姐姐不到 {@code sisterInviteCooldownSeconds} 秒时，把 {@code @姐姐} 降级成纯文字
-     * 「姐姐」（不触发她）；一次回复最多真正叫一次（多写的也降级）。
+     * 2026-12-15：两个机器人现在都能收到群里全部消息（姐姐不再靠 @ 触发），所以不需要把 @姐姐 转成提及；
+     * 模型偶尔写出 @姐姐/@小汐 这类文本时，把 @ 去掉变成普通称呼，避免出现原始 @ 标记。
      */
     private String localizeGroupMentions(String conversationId, String text) {
-        if (text == null || text.isBlank() || !QqMessages.isGroup(conversationId) || agentSettingsService == null) {
+        if (text == null || text.isBlank() || !QqMessages.isGroup(conversationId)) {
             return text;
         }
-        String sisterAppId = agentSettingsService.sisterBotAppId();
-        if (sisterAppId == null || sisterAppId.isBlank()) {
-            return text;
-        }
-        if (!text.contains("@姐姐") && !text.contains("＠姐姐")) {
-            return text;
-        }
-        String memberOpenid = sisterMemberOpenids.get(conversationId);
-        if (memberOpenid == null || memberOpenid.isBlank()) {
-            memberOpenid = agentSettingsService.sisterBotMemberOpenid();
-        }
-        // 优先用 QQ 官方群 @ 标记（markdown 里渲染成真正的 @姐姐）；还不知道她 member_openid 时退回旧标记
-        String marker = memberOpenid != null && !memberOpenid.isBlank()
-                ? "<qqbot-at-user id=\"" + memberOpenid.trim() + "\" />"
-                : "<@!" + sisterAppId.trim() + ">";
-        boolean allowInvite = true;
-        String why = "ok";
-        if (groupChatGovernor != null) {
-            com.liche.qqagent.agent.GroupChatGovernor.Decision invite =
-                    groupChatGovernor.tryAcquireSisterInvite(conversationId);
-            allowInvite = invite.allowed();
-            why = invite.reason();
-        }
-        StringBuilder out = new StringBuilder();
-        boolean used = false;
-        int cursor = 0;
-        while (cursor < text.length()) {
-            int at = text.indexOf("@姐姐", cursor);
-            int full = text.indexOf("＠姐姐", cursor);
-            int next;
-            if (at < 0) {
-                next = full;
-            } else if (full < 0) {
-                next = at;
-            } else {
-                next = Math.min(at, full);
-            }
-            if (next < 0) {
-                out.append(text, cursor, text.length());
-                break;
-            }
-            out.append(text, cursor, next);
-            if (allowInvite && !used) {
-                out.append(marker);
-                used = true;
-            } else {
-                out.append("姐姐"); // 降级成纯文字：自然、不触发
-            }
-            cursor = next + 3; // "@姐姐" / "＠姐姐" 都是 3 个 char
-        }
-        if (used) {
-            log.info("[qq] group invite sister conv={} marker={}", conversationId,
-                    memberOpenid != null && !memberOpenid.isBlank() ? "official" : "legacy");
-        } else {
-            log.info("[qq] group invite sister downgraded conv={} reason={}", conversationId, why);
-        }
-        return out.toString();
+        return text.replace("@姐姐", "姐姐").replace("＠姐姐", "姐姐")
+                .replace("@妹妹", "妹妹").replace("＠妹妹", "妹妹")
+                .replace("@小汐", "小汐").replace("＠小汐", "小汐")
+                .replace("@知汐", "知汐").replace("＠知汐", "知汐")
+                .replace("@知夏", "知夏").replace("＠知夏", "知夏")
+                .replace("@笨鱼", "小汐").replace("＠笨鱼", "小汐");
     }
 
     private void rememberBotMessageId(String userId, String response) {

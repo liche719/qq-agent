@@ -16,9 +16,12 @@ public interface ChatChannel {
      * 私聊回合结束后的钩子（2026-12-15）：实现方可以按概率去群里"冒个泡"（代码控制，不靠大模型）。
      * 默认什么都不做；只有支持群发的通道（QQ）会实现。
      *
-     * @param owner 私聊对象是不是机主本人（只有机主才会触发冒泡）
+     * @param owner           私聊对象是不是机主本人（只有机主才会触发冒泡）
+     * @param privateUserText 机主刚才私聊发的内容（用于"告状"时引用一句；实现方负责截断/脱敏）
+     * @param replyText       机器人私聊里的回复（可选，用于挑语气）
      */
-    default void maybeGroupChimeFromPrivate(String botId, String userId, boolean owner) {
+    default void maybeGroupChimeFromPrivate(String botId, String userId, boolean owner,
+                                             String privateUserText, String replyText) {
     }
 
     /** 多机器人场景：指定由哪个 bot(botId) 发送；默认实现退化为 sendText（单 bot 兼容） */

@@ -471,7 +471,8 @@ public class AgentOrchestrator {
                     boolean owner = groupIdentityResolver != null
                             && groupIdentityResolver.isOwner(batch.userId());
                     try {
-                        chimeChannel.maybeGroupChimeFromPrivate(batch.botId(), batch.userId(), owner);
+                        chimeChannel.maybeGroupChimeFromPrivate(batch.botId(), batch.userId(), owner,
+                                batch.historyContent(), reply);
                     } catch (RuntimeException chimeFailure) {
                         log.warn("私聊转群冒泡失败 user={}: {}", batch.userId(), chimeFailure.getMessage());
                     }
@@ -919,7 +920,7 @@ public class AgentOrchestrator {
             allImages.addAll(videoFrameImages);
         }
         String persona = effectivePersona(userId, profile);
-        // 2026-12-15：私聊提示词已并入人设；群聊额外叠加「群聊补充提示词」+ 动态提示（叫姐姐授权 / 本小时额度）
+        // 2026-12-15：私聊提示词已并入人设；群聊额外叠加「群聊补充提示词」+ 动态提示（顺口叫姐姐 / 本小时自主额度）
         if (agentSettingsService != null
                 && com.liche.qqagent.channel.ConversationIds.isQqGroup(batch.userId())) {
             String conv = batch.userId();
@@ -929,38 +930,29 @@ public class AgentOrchestrator {
                         ? extraPrompt : persona + NEWLINE + NEWLINE + extraPrompt;
             }
             String currentText = batch.historyContent();
-            boolean userCallsSister = currentText != null && currentText.contains("姐姐");
+            boolean userCallsSister = currentText != null
+                    && (currentText.contains("姐姐") || currentText.contains("知夏"));
+            String hint = null;
+            if (userCallsSister) {
+                hint = "【本轮提醒】机主提到了姐姐（或像是在叫姐姐）：姐姐也能收到这条消息；"
+                        + "你可以黏一句「姐姐」或附和/撒娇，但别替她全答了（直接写「姐姐」，不要写 @ 或任何 @ 标记）。";
+            } else if (groupChatGovernor != null) {
+                int chance = agentSettingsService.groupSisterCallChancePercent();
+                if (chance > 0 && java.util.concurrent.ThreadLocalRandom.current().nextInt(100) < chance) {
+                    hint = "【本轮随机】这轮你可以顺口叫上姐姐（直接写「姐姐」黏一黏她；不要写 @ 或任何 @ 标记）；不叫也行。";
+                }
+            }
+            if (hint != null) {
+                persona = persona == null || persona.isBlank()
+                        ? hint : persona + NEWLINE + NEWLINE + hint;
+            }
             if (groupChatGovernor != null) {
-                // 每轮先清掉上一轮残留的授权，再决定这轮要不要叫姐姐：
-                // 机主叫姐姐 → 必定授权；否则按概率（默认 40%）随机授权；两种都受冷却与在线窗口约束。
-                groupChatGovernor.clearInviteToken(conv);
-                String inviteHint = null;
-                if (userCallsSister) {
-                    GroupChatGovernor.Decision grant = groupChatGovernor.grantSisterInvite(conv, true);
-                    inviteHint = grant.allowed()
-                            ? "【本轮提醒】机主提到了姐姐（或像是在叫姐姐）：请一定用 @姐姐 把话递给她，让她也回一句；"
-                            + "你自己简短接一句即可，别替她全答了（一次回复最多写一次 @姐姐）。"
-                            : "【本轮提醒】机主提到了姐姐，但" + grant.reason()
-                            + "：这轮先别写 @姐姐，你自己接一句就好。";
-                } else {
-                    int chance = agentSettingsService.sisterInviteChancePercent();
-                    if (chance > 0 && java.util.concurrent.ThreadLocalRandom.current().nextInt(100) < chance) {
-                        GroupChatGovernor.Decision grant = groupChatGovernor.grantSisterInvite(conv, false);
-                        if (grant.allowed()) {
-                            inviteHint = "【本轮随机】这轮你可以顺口叫上姐姐：在回复里写 @姐姐 把话递给她"
-                                    + "（只写一次，比如“@姐姐 你看呢”），让她也接一句；不想叫也行，但别写超过一次 @姐姐。";
-                        }
-                    }
-                }
-                if (inviteHint != null) {
-                    persona = persona == null || persona.isBlank()
-                            ? inviteHint : persona + NEWLINE + NEWLINE + inviteHint;
-                }
-                // 额度提示放本轮输入里（不塞系统提示词，避免每轮前缀缓存失效）
+                // 自主额度提示放本轮输入里（不塞系统提示词，避免每轮前缀缓存失效）
                 GroupChatGovernor.QuotaStatus quota = groupChatGovernor.quotaStatus(conv);
                 int cooldown = agentSettingsService.groupReplyCooldownSeconds();
-                agentText = agentText + "\n\n【群聊额度（系统提示，不是机主说的）】" + quota.describe()
-                        + "。额度用完就安静到下一个整点（机主 @ 你除外）；两次发言至少间隔 " + cooldown
+                agentText = agentText + "\n\n【群聊自主额度（系统提示，不是机主说的）】" + quota.describe()
+                        + "。这份额度只用于你主动说话（回姐姐的话、私聊后去群里冒泡等）；回机主不占它（@ 或叫名字必回）。"
+                        + "额度用完就安静到下一个整点；两次发言至少间隔 " + cooldown
                         + " 秒。机主问起额度可以如实说，平时不用主动报数。";
             }
         }
