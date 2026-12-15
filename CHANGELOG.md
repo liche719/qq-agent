@@ -13,6 +13,17 @@
 
 ## 2026-12-15
 
+### 删除陪练（面试陪练）整块功能
+- 删除代码：`CoachPresets` / `PracticeHandler` / `InterviewTool` / `interview/` 包
+  （InterviewBank / InterviewRound / Repository / InterviewService）
+- 删除入口：`/practice` 与中文别名（陪练/开始陪练/面试陪练/模拟面试/结束陪练）、
+  `discoverTools` 示例、工具目录/策略标签、`HelpHandler` 文案、系统提示词里的「面试陪练」
+- 删除数据模型：`UserProfile` 的 `coachMode/coachSessionId/coachRole` 字段与 `UserService` 相关方法；
+  `AgentOrchestrator` 不再拼陪练预设；评测删 `choice-interview` 用例；AGENTS/README 同步
+- 迁移 `deploy/postgres/V35__drop_interview.sql`（部署后执行）：DROP `interview_round` 与 `coach_*` 列
+- 验证：全量 501 通过；系统提示词 2502 字符。
+- **提交** `fd99172`
+
 ### 运行时设置后台（参考 dsh-qqbot 设置页）
 - 新增表 `agent_setting`（`deploy/postgres/V34__agent_setting.sql`，线上已先建表）+
   `AgentSetting` / `AgentSettingRepository` / `AgentSettingsService`
