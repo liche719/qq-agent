@@ -28,11 +28,6 @@ public class CommandRegistry {
         TEXT_ALIASES.put("关闭自动记忆", "memory");
         TEXT_ALIASES.put("删除记忆", "memory");
         TEXT_ALIASES.put("设置助手人设", "set-prompt");
-        TEXT_ALIASES.put("陪练", "practice");
-        TEXT_ALIASES.put("开始陪练", "practice");
-        TEXT_ALIASES.put("面试陪练", "practice");
-        TEXT_ALIASES.put("模拟面试", "practice");
-        TEXT_ALIASES.put("结束陪练", "practice");
     }
 
     private final Map<String, CommandHandler> handlers = new LinkedHashMap<>();
@@ -78,7 +73,7 @@ public class CommandRegistry {
         if (!slash) {
             name = aliasName(trimmed);
             if (handlers.get(name) == null) {
-                // 「中文指令 + 参数」形式（例如「陪练 面试」）：整串不是别名时退回按首词识别，余下作为参数。
+                // 「中文指令 + 参数」形式（例如「设置助手人设 内容」）：整串不是别名时退回按首词识别，余下作为参数。
                 // 但声明了 exactOnly 的入口不参与这个兜底——它的别名后面经常跟着用户要交代的内容
                 // （「考研 2026-12-20 报考XX大学 计算机」），吞掉整句会让模型拿不到信息。
                 String byHead = aliasName(parts[0]);
@@ -90,13 +85,6 @@ public class CommandRegistry {
             }
             if (name.equals("memory") && !trimmed.equals("查看记忆")) {
                 args = trimmed.contains("关闭") ? "off" : trimmed.equals("删除记忆") ? "forget" : "on";
-            } else if (name.equals("practice")) {
-                args = switch (trimmed) {
-                    case "面试陪练", "模拟面试" -> "interview";
-                    case "结束陪练" -> "off";
-                    // 「陪练 面试」「陪练 Java 后端 3 年」这类由首词解析带来的参数保持原样
-                    default -> args;
-                };
             }
         }
         CommandHandler handler = handlers.get(name);

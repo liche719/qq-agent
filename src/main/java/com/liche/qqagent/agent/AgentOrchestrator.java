@@ -894,8 +894,7 @@ public class AgentOrchestrator {
         if (videoFrameImages != null) {
             allImages.addAll(videoFrameImages);
         }
-        // 陪练模式只追加一段额外要求，用户自己的人设保持不动
-        String persona = CoachPresets.withMode(profile.getPersona(), profile.getCoachMode());
+        String persona = profile.getPersona();
         // 2026-12-15：面板的「私聊/群聊补充提示词」追加在人设后面（参考 dsh-qqbot 的 directPrompt/groupPrompt）
         String extraPrompt = extraPromptFor(batch.userId());
         if (extraPrompt != null && !extraPrompt.isBlank()) {

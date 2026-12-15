@@ -61,66 +61,6 @@ public class UserService {
         userLogService.record(userId, "SET_PROMPT", Map.of("personaLength", newPersona.trim().length()));
     }
 
-    /** /陪练：设置或清除陪练模式（interview，null 或空表示关闭）；人设本身不动。 */
-    public void setCoachMode(String userId, String coachMode) {
-        UserProfile profile = get(userId);
-        String normalized = coachMode == null || coachMode.isBlank()
-                ? null : coachMode.trim().toLowerCase(java.util.Locale.ROOT);
-        profile.setCoachMode(normalized);
-        profile.setUpdatedAt(java.time.LocalDateTime.now());
-        userProfileRepository.save(profile);
-        userLogService.record(userId, normalized == null ? "COACH_MODE_OFF" : "COACH_MODE_ON",
-                Map.of("mode", normalized == null ? "" : normalized));
-    }
-
-    /** 当前陪练模式；null 表示未开启 */
-    public String coachMode(String userId) {
-        return get(userId).getCoachMode();
-    }
-
-    /** 当前面试练习 session；null 表示没有进行中的练习 */
-    public String coachSessionId(String userId) {
-        return get(userId).getCoachSessionId();
-    }
-
-    /** 用户说的目标岗位 */
-    public String coachRole(String userId) {
-        return get(userId).getCoachRole();
-    }
-
-    /** 开始一次面试陪练：进入模式、生成新 session、记下岗位（岗位留空时沿用上次） */
-    public void startInterviewSession(String userId, String role) {
-        UserProfile profile = get(userId);
-        profile.setCoachMode("interview");
-        profile.setCoachSessionId(java.util.UUID.randomUUID().toString());
-        if (role != null && !role.isBlank()) {
-            // coachRole 列宽 120：岗位是用户原话，超长会直接插不进去
-            profile.setCoachRole(trimTo(role.strip(), 120));
-        }
-        profile.setUpdatedAt(java.time.LocalDateTime.now());
-        userProfileRepository.save(profile);
-        userLogService.record(userId, "INTERVIEW_START",
-                Map.of("role", profile.getCoachRole() == null ? "" : profile.getCoachRole()));
-    }
-
-    /** 结束面试陪练：退出模式并清掉 session（岗位保留，下次复盘还能显示） */
-    public void endInterviewSession(String userId) {
-        UserProfile profile = get(userId);
-        boolean wasPracticing = profile.getCoachMode() != null || profile.getCoachSessionId() != null;
-        profile.setCoachMode(null);
-        profile.setCoachSessionId(null);
-        profile.setUpdatedAt(java.time.LocalDateTime.now());
-        userProfileRepository.save(profile);
-        if (wasPracticing) {
-            userLogService.record(userId, "INTERVIEW_END");
-        }
-    }
-
-    /** 列宽兜底：LLM/用户原话可能很长，直接落库会撞列长 */
-    private static String trimTo(String value, int max) {
-        return value == null || value.length() <= max ? value : value.substring(0, max);
-    }
-
     public boolean isMemoryEnabled(String userId) {
         return !Boolean.FALSE.equals(get(userId).getMemoryEnabled());
     }
@@ -136,7 +76,7 @@ public class UserService {
     public void touchDelivery(String userId, String botId, String channel) {
         LocalDateTime now = LocalDateTime.now();
         // 定向 UPDATE，理由见 UserProfileRepository.touchDelivery 的注释：
-        // 整行 save 会顺带回写旧快照，把并发写入的 coach_mode/memory_enabled 抹掉
+        // 整行 save 会顺带回写旧快照，把并发写入的字段抹掉
         if (userProfileRepository.touchDelivery(userId, botId, channel, now) == 0) {
             // 这个用户的行还不存在（第一次见到）：走一次创建
             UserProfile profile = getOrCreate(userId);

@@ -34,7 +34,7 @@ public class DiscoverToolsTool implements AgentToolProvider {
 
     @Tool(value = "缺工具时按关键词搜更多能力（搜到后本轮直接可用）。")
     public ToolBusinessResult discoverTools(
-            @dev.langchain4j.agent.tool.P("要做什么，用自然语言几个词，例如「面试陪练」「定时任务」") String query) {
+            @dev.langchain4j.agent.tool.P("要做什么，用自然语言几个词，例如「B站视频」「定时任务」") String query) {
         List<ToolRegistry.ToolMeta> hits = registryProvider.getObject().allMetadata().stream()
                 // 只搜"默认不常驻"的，避免把已经在手上的工具又列一遍
                 .filter(meta -> !ToolCatalog.isCore(meta.providerClass())

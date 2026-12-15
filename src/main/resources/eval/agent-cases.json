@@ -255,12 +255,6 @@
       "expectTool": "getReminderStatus"
     },
     {
-      "id": "choice-interview",
-      "type": "choice",
-      "prompt": "帮我模拟一场后端岗的面试",
-      "expectTool": "startInterviewPractice"
-    },
-    {
       "id": "choice-bilibili",
       "type": "choice",
       "prompt": "这个视频讲了什么 BV1xx411c7mD",

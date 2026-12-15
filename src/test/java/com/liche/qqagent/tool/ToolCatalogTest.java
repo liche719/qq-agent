@@ -25,7 +25,6 @@ class ToolCatalogTest {
     @Test
     void longTailToolsNeedDiscovery() {
         // 这些不常驻，靠 discoverTools 解锁
-        assertFalse(ToolCatalog.isCore("InterviewTool"));
         assertFalse(ToolCatalog.isCore("ScheduledTaskTool"));
         assertFalse(ToolCatalog.isCore("AgentSelfTool"));
     }

@@ -17,9 +17,8 @@ public interface UserProfileRepository extends JpaRepository<UserProfile, String
      * 只更新投递相关的三列。
      *
      * <p>**不要**用「读整行 → 改两个字段 → save」：全项目没有 {@code @DynamicUpdate}，save 是
-     * merge + 全列 UPDATE，会把调用方手里那份旧快照（persona / memory_enabled / coach_mode /
-     * next_care_at…）一起写回去。`touchDelivery` 挂在每条入站消息上，用户刚发「陪练 面试」写下的
-     * `coach_mode` 会被同一瞬间的这条消息抹掉，陪练模式静默失效。
+     * merge + 全列 UPDATE，会把调用方手里那份旧快照（persona / memory_enabled / next_care_at…）
+     * 一起写回去。`touchDelivery` 挂在每条入站消息上，同一瞬间的其它写入会被这条消息抹掉。
      */
     @Modifying
     @Transactional

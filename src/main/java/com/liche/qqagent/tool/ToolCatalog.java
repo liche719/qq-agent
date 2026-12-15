@@ -33,7 +33,6 @@ public final class ToolCatalog {
             Map.entry("ReminderTool", "提醒"),
             Map.entry("BackgroundTaskTool", "后台任务"),
             // 以下默认不常驻，需要时再解锁
-            Map.entry("InterviewTool", "面试陪练"),
             // 设备能力（2026-12-11）：只有机主自己的机器在线时才可能被调，不值得每轮都带 schema；
             // 归到独立类别，是为了它出现在 discoverTools 的清单里能被认出来，而不是落进「其它」
             Map.entry("DeviceTool", "设备"),
