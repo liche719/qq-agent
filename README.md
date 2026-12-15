@@ -189,6 +189,7 @@ src/main/java/com/liche/qqagent
 
 | 想看什么 | 去哪 |
 |---|---|
+| **每次更新/调整的总账** | [`CHANGELOG.md`](CHANGELOG.md) |
 | 踩过的坑（78 条，按主题索引） | [`docs/pitfalls.md`](docs/pitfalls.md) |
 | Agent 循环：计划 / 失败分级 / 反思 / 预算 | [`docs/agent-loop.md`](docs/agent-loop.md) |
 | 记忆三层与向量检索 | [`docs/memory-vector-plan.md`](docs/memory-vector-plan.md) |

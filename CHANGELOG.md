@@ -1,0 +1,80 @@
+# 更新日志（CHANGELOG）
+
+> **这里的职责**：每次对系统的更新与调整都记一条——代码、提示词、配置、生产数据清理、面板/环境设置。
+>
+> **写法约定**
+> - 最新在上；日期按北京时间。
+> - 每条尽量一两行：**做了什么 / 为什么 / 怎么验证的 / 提交号（如有） / 是否已部署**。
+> - 细节、数据、分析放 `docs/`（该目录在 `.gitignore` 里，只存在本机）；这里只留“改了什么”的总账。
+> - 纯生产操作（改配置、清数据）没有提交号也要记。
+> - 改完就追加，不要攒到最后（2026-12-15 用户要求）。
+
+---
+
+## 2026-12-15
+
+### 工具线程丢失本轮状态：sayToUser 一直失败、语音排后丢失、画图额度失效
+- **根因**：工具在 `toolTimeoutPool`/`tool-parallel` 线程里执行，`TurnProgress` 等 ThreadLocal 在工具线程上是空的。
+  `sayToUser` 每次都返回 FAILED「现在不是对话中」（生产 11:07:17 / 11:07:49 日志）。
+- **修复**：`TurnProgress` / `VoiceOutbox` / `DrawBudget` / `SelfTurnMark` 增加 `snapshot()/withState()`，
+  在 `AgentLoop.executeToolRequests` 与 `executeOne` 两个线程边界统一用 `runWithTurnState` 传递（同一轮共享状态，池线程用完恢复）。
+- **行为调整**：系统提示词“表达”组 + 画图工具描述：信息齐了、该画/该改就接着做，别停手问「要我照这版画就说一声」；
+  `TurnProgress.emit` 无上下文文案明确“不代表对话结束，该做的照常做完”。
+- **验证**：全量 455 用例通过；chat-quality 13/13（日志 sayToUser status=SUCCESS）；agent eval 26/26。
+- **提交** `4a13c19` · 已部署
+
+### 记忆三层（画像 / 经历 / 任务）体检与清理
+- 新增 `MemoryLayerMaintenanceService`（默认 dry-run、不物理删除、写 `memory_change_log`）：
+  `audit` / `backfillTaskValidity` / `expireStaleTasks` / `expireTasksByIds` / `dedupeExperiences`。
+- 管理接口：`GET /api/admin/memory/layers/audit`、`POST /layers/repair?apply=&backfill=&expire=&dedupe=`、`POST /layers/expire-tasks?apply=&ids=`。
+- 生产执行：62 条 TASK 补 `valid_until`（创建+180 天）；2 组 EXPERIENCE 近似重复合并（保留 #108/#107）；
+  人工审阅后选择性过期 31 条旧 TASK、保留 15 条仍有用；TASK ACTIVE 66→35。
+- **验证**：`MemoryLayerMaintenanceServiceTest` 6 条；全量 451 用例通过。
+- **提交** `be67ca5`、`05f15ec` · 已部署
+
+### 事实层治理（教室/课表不会再记错、过期事实不再被召回）
+- `recallFacts` 补 `validTo` 检查（向量路 + 关键词兜底路共用 `expiredOrInactive`）。
+- 新增 `MemoryFactMaintenanceService` + `GET /api/admin/memory/facts/audit`、`POST /facts/repair?apply=`；
+  每日 03:30 自动只读巡检写日志（`memory.fact-audit-cron`）。
+- 生产清理：合并 3 组 subject（5 行改名）、validTo 过期 1 条、时间词/截至 6 条标 EXPIRED；active 48→41；重复/过期/时间词均 0。
+- 召回为空时附“以前记过但已过期/被取代”的旧记录（明确要求只能说成待确认，不能说成现状）；
+  写入时沿用库里已有 subject 拼法（`reuseExistingSpelling`）防老数据被拆成两个 subject。
+- 修了合并逻辑里的 bug：先改名刷新 `updatedAt` 导致旧值在冲突时反杀新值（单测抓到）。
+- **验证**：memory-cases 28→32（周五嵌入式课提取→召回、别名用例），本地 32/32；全量 445+ 通过。
+- **提交** `661cbbb`、`d495300`、`edea569`、`21befc4`、`fc1d1fb`、`ed0f187`、`b4cddf6`、`d6790d5`、`d6b2b7f`、`d06d5bb` · 已部署
+
+### 提示词工程
+- 系统提示词：33 条编号规则 / 4817 字符 → 5 组结构 / 2507 字符；防漂移测试 `AgentPromptBuilderTest`（≤2600）。
+- 抽取提示词：加预算 + 输出字段契约测试 `MemoryExtractorPromptTest`；删掉“实测旁白”（5366→5001）。
+- 新规则（均来自真实对话证据）：记一下≠订提醒、被指出记错要承认、长活第一步先 sayToUser（改成可操作条件）、
+  过期旧记录只能待确认、该继续做别半路收尾。
+- 其余 10 个提示词站点审过；B 站工具描述的繁体错字修正。
+- `tools/chat-quality.py` 场景 11→13（`memory-unknown`、`correction`）。
+- **验证**：chat-quality 13/13、agent eval 26/26。
+- **提交** `7c2e24b`、`21befc4`、`0f8ad01`、`530d093`、`a881430` 等
+
+### 功能细节与体验
+- 定时任务 Cron 文案改中文渲染（每周一、周三、周五 09:00 / 每 3 天 09:00），新增 7 条单测。
+- 定时任务通用异常分支也通知用户“这次没执行成”（原来只写库+日志），新增 3 条 execute 单测。
+- `ReplySplitter` 单测 11 条、`TurnProgress` 单测 10 条。
+- 生产 `extract` 思考档 `high` → `low`：通过 `POST /api/admin/llm/scenarios`（DB 覆盖，重启后仍生效）；
+  成本约降 2/3；本地 low/high 记忆评测均 32/32。
+- **提交** `6824fe0`、`1f6c459`、`3b779fb`、`19dfd31`
+
+### 重构（拆大类）
+- `QqChannel` 拆出 `QqQuoteCache`（引用消息缓存 + 回查，8 条单测）。
+- `AgentLoop` 拆出 `ToolReplyFormatting`（工具尾注 / 失败提示 / 来源块 / 披露剥离）。
+- `AgentOrchestrator` 拆出 `InboundAttachmentProcessor`（文档提取 / 视频抽帧 / 分享视频预读，5 条单测）。
+- **提交** `e8f1275`、`505be83`、`91fbcbc`
+
+## 2026-12-14
+
+- 主线路切回 DeepSeek 官方 `deepseek-flash`（`8a180f4`）。
+- compose 透传告警阈值（heap/disk）并重排运维告警（`f34e230`）。
+- 画像类别补全：关键词表按 87 条真实画像校准（覆盖率 69%→99%），写入时自动打类，
+  回填接口 `POST /api/admin/memory/reclassify`，生产 100/100 有类别（`f54de0d`）。
+- 对话体验回归脚本 `tools/chat-quality.py`（12 场景）+ 补回“长活先应一声”编排规则（`795a72b`）。
+
+## 2026-12-13
+
+- 别把 `__pycache__` 提进仓库（`761004f`）。
