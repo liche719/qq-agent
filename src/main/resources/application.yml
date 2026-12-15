@@ -419,6 +419,10 @@ qq:
   # 额度/行为也与生产不一致）。生产 compose 里显式传 QQ_SANDBOX，以那份值为准。
   sandbox: ${QQ_SANDBOX:false}
   group-enabled: ${QQ_GROUP_ENABLED:false}
+  # 2026-12-15：群聊里沿用机主的人设/记忆/工具（会话历史与回复仍按群会话隔离）。
+  # true=群里的笨鱼就是机主那只笨鱼；false=群当独立租户（默认人设、空记忆、不读主人记忆）。
+  # 隐私：true 会把机主记忆带进群，只适合「机主 + 自己的机器人」的群。
+  group-as-owner: ${QQ_GROUP_AS_OWNER:true}
   api-connect-timeout-seconds: ${QQ_API_CONNECT_TIMEOUT_SECONDS:5}
   api-read-timeout-seconds: ${QQ_API_READ_TIMEOUT_SECONDS:15}
   websocket-connect-timeout-seconds: ${QQ_WEBSOCKET_CONNECT_TIMEOUT_SECONDS:10}

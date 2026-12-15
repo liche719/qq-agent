@@ -90,6 +90,19 @@ public class AgentOrchestrator {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.liche.qqagent.memory.MemoryService memoryService;
 
+    /** 群聊身份解析（2026-12-15）：群会话里借用机主人设/记忆；用 setter 注入，别动构造器 */
+    private GroupIdentityResolver groupIdentityResolver;
+
+    @Autowired(required = false)
+    public void setGroupIdentityResolver(GroupIdentityResolver groupIdentityResolver) {
+        this.groupIdentityResolver = groupIdentityResolver;
+    }
+
+    /** 会话 id → 身份 id（私聊就是它自己；群聊按配置可借用机主） */
+    private String identityFor(String conversationId) {
+        return groupIdentityResolver == null ? conversationId : groupIdentityResolver.identityFor(conversationId);
+    }
+
     /** 分享卡片里的视频由系统先读（2026-11-01）：不让模型自己决定"读不读"——它上次读完了却没答视频 */
     private com.liche.qqagent.bilibili.BilibiliTool bilibiliTool;
 
@@ -541,6 +554,9 @@ public class AgentOrchestrator {
 
     private HandledReply handleSafely(InboundMessageBatch batch, String taskId) {
         String userId = batch.userId();
+        // 2026-12-15：userId 是**会话**（群聊是 qq-group:xxx，负责历史与回复目标）；
+        // identity 是**谁在说**（人设 / 记忆 / 工具都按它算；群聊默认借用机主）
+        String identity = identityFor(userId);
         String content = batch.content();
         boolean hasImages = !batch.images().isEmpty();
         boolean hasAttachments = !batch.attachments().isEmpty();
@@ -553,8 +569,10 @@ public class AgentOrchestrator {
         if (content == null || content.isBlank()) {
             content = hasImages ? "[图片]" : hasAttachments ? "[文件]" : "[引用消息]";
         }
-        // 1) 斜杠指令（不经过大模型）
-        Optional<String> commandReply = commandRegistry.tryHandle(content, userId);
+        // 1) 斜杠指令（不经过大模型）；群消息先剥掉「【群成员 xxx】」前缀才认得出命令
+        String commandInput = com.liche.qqagent.channel.ConversationIds.isQqGroup(userId)
+                ? com.liche.qqagent.channel.ConversationIds.stripGroupSpeakerPrefix(content) : content;
+        Optional<String> commandReply = commandRegistry.tryHandle(commandInput, identity);
         if (commandReply.isPresent()) {
             return new HandledReply(commandReply.get(), null);
         }
@@ -568,9 +586,9 @@ public class AgentOrchestrator {
         // 所以分段计时（超过 1.5 秒才打，避免刷日志）。档案=用户表、记忆=召回(含 embedding 外部调用)、
         // 历史=最近对话 + 摘要缓存。
         long ctxStart = System.currentTimeMillis();
-        UserProfile profile = userService.get(userId);
+        UserProfile profile = userService.get(identity);
         long ctxAfterProfile = System.currentTimeMillis();
-        MemoryLoader.LoadedMemory mem = memoryLoader.load(userId, content);
+        MemoryLoader.LoadedMemory mem = memoryLoader.load(identity, content);
         long ctxAfterMemory = System.currentTimeMillis();
         List<ContextTurn> history = durableHistory(userId);
         long ctxAfterHistory = System.currentTimeMillis();
@@ -585,7 +603,7 @@ public class AgentOrchestrator {
             List<ExtractedDocument> documents = extracted.documents();
             List<ExtractedDocument> directDocuments = extracted.directDocuments();
             List<ExtractedDocument> quotedDocuments = extracted.quotedDocuments();
-            mediaToolContextService.bind(userId, batch.botId(), batch.channel(), taskId, batch.replyToMsgId(), content,
+            mediaToolContextService.bind(identity, batch.botId(), batch.channel(), taskId, batch.replyToMsgId(), content,
                     batch.images(), batch.attachments(), directDocuments,
                     batch.quotedImages(), batch.quotedAttachments(), quotedDocuments);
             String reply;
@@ -611,7 +629,7 @@ public class AgentOrchestrator {
                         TurnProgress.DEFAULT_MAX);
             }
             try {
-                reply = invokeAgent(batch, userId, content, profile, mem, history, documents, sink,
+                reply = invokeAgent(batch, identity, content, profile, mem, history, documents, sink,
                         extracted.failures(), extracted.videoFrameImages(), extracted.videoNotes());
             } finally {
                 // 只解绑媒体上下文；播报的 ThreadLocal 交给外层 finally 统一收（那里要读播报条数）
@@ -825,7 +843,10 @@ public class AgentOrchestrator {
             conversationMemoryService.record(userId, "assistant", taskId + ":assistant",
                     reply, batch.messageIds(), null);
         }
-        if (!Boolean.FALSE.equals(profile.getMemoryEnabled())) {
+        // 2026-12-15：群聊**不**触发记忆提取——群里人设/记忆是借用机主的（读），
+        // 但群里的对话不往主人记忆里写（防污染）；群里产生的信息要记，私聊说或者以后单独设计。
+        if (!Boolean.FALSE.equals(profile.getMemoryEnabled())
+                && !com.liche.qqagent.channel.ConversationIds.isQqGroup(userId)) {
             // 把"这一轮用户说了什么"一起交给调度器：提取前的"事务型窄跳过"要按新消息判定
             extractionScheduler.schedule(userId, batch.historyContent());
         }

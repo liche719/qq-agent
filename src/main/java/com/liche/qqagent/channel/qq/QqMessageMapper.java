@@ -22,11 +22,43 @@ final class QqMessageMapper {
         String groupOpenid = data.path("group_openid").asText("");
         String memberOpenid = data.path("author").path("member_openid").asText("");
         String messageId = data.path("id").asText("");
-        String content = data.path("content").asText("");
+        // 全量消息模式下 content 带 <@member_openid> 这样的提及标记；剥掉再给模型
+        String content = stripMentions(data.path("content").asText(""));
         boolean bot = data.path("author").path("bot").asBoolean(false)
                 || (selfOpenid != null && selfOpenid.equals(memberOpenid));
         return new GroupMessage(groupOpenid, memberOpenid, messageId, content, bot,
                 QqAttachmentParser.parse(data), platformTime(data));
+    }
+
+    private static final java.util.regex.Pattern MENTION_TAG =
+            java.util.regex.Pattern.compile("<@!?[0-9A-Za-z_\\-]+>");
+
+    /** 去掉 {@code <@xxx>} 提及标记 */
+    static String stripMentions(String content) {
+        if (content == null) {
+            return "";
+        }
+        return MENTION_TAG.matcher(content).replaceAll("").replaceAll("\\s{2,}", " ").trim();
+    }
+
+    /**
+     * 全量消息模式（{@code GROUP_MESSAGE_CREATE}）下，这条群消息是不是在 @ 当前机器人。
+     *
+     * <p>平台给 {@code mentions} 列表（含 is_you / id），有的版本只在正文里写 {@code <@机器人>}；
+     * 三种信号任一命中就当作在叫它，拿不准就当没叫（宁可不答，别乱插话）。
+     */
+    static boolean addressedToSelf(JsonNode data, String selfOpenid) {
+        for (JsonNode mention : data.path("mentions")) {
+            if (mention.path("is_you").asBoolean(false)) {
+                return true;
+            }
+            String id = mention.path("id").asText("");
+            if (selfOpenid != null && !selfOpenid.isBlank() && selfOpenid.equals(id)) {
+                return true;
+            }
+        }
+        String raw = data.path("content").asText("");
+        return selfOpenid != null && !selfOpenid.isBlank() && raw.contains("<@" + selfOpenid + ">");
     }
 
     /**

@@ -689,6 +689,15 @@ public class QqChannel implements ChatChannel {
             handleC2cMessage(node.path("d"));
         } else if ("GROUP_AT_MESSAGE_CREATE".equals(event) && groupEnabled) {
             handleGroupMessage(node.path("d"));
+        } else if ("GROUP_MESSAGE_CREATE".equals(event) && groupEnabled) {
+            // 2026-12-15：QQ 群开了「全量消息模式」后，所有群消息都走这个事件（不限于 @ 机器人）。
+            // 笨鱼默认只接被 @ 的那几条，免得在群里乱插话；不 @ 的静默忽略（debug 级）。
+            if (QqMessageMapper.addressedToSelf(node.path("d"), selfOpenid)) {
+                handleGroupMessage(node.path("d"));
+            } else {
+                log.debug("[qq] group message ignored (not @self) group={}",
+                        node.path("d").path("group_openid").asText(""));
+            }
         } else if (!event.isBlank()) {
             log.info("QQ event: t={}", event);
         }

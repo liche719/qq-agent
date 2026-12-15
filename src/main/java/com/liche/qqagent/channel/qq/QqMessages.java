@@ -2,6 +2,7 @@ package com.liche.qqagent.channel.qq;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.liche.qqagent.channel.ConversationIds;
 
 import java.util.function.IntSupplier;
 
@@ -14,8 +15,8 @@ import java.util.function.IntSupplier;
  */
 final class QqMessages {
 
-    /** 群会话在内部用这个前缀和私聊的 openid 区分开 */
-    static final String GROUP_PREFIX = "qq-group:";
+    /** 群会话在内部用这个前缀和私聊的 openid 区分开（约定在 {@link ConversationIds}） */
+    static final String GROUP_PREFIX = ConversationIds.QQ_GROUP_PREFIX;
 
     private QqMessages() {
     }
@@ -44,11 +45,11 @@ final class QqMessages {
     }
 
     static String groupConversationId(String groupOpenid) {
-        return GROUP_PREFIX + groupOpenid;
+        return ConversationIds.qqGroup(groupOpenid);
     }
 
     static boolean isGroup(String conversationId) {
-        return conversationId != null && conversationId.startsWith(GROUP_PREFIX);
+        return ConversationIds.isQqGroup(conversationId);
     }
 
     static String targetOpenid(String conversationId) {
