@@ -5,6 +5,7 @@ import com.liche.qqagent.channel.GroupHistoryStore;
 import com.liche.qqagent.channel.InboundMessage;
 import com.liche.qqagent.channel.MessageIdempotency;
 import com.liche.qqagent.command.CommandRegistry;
+import com.liche.qqagent.config.AgentSettingsService;
 import com.liche.qqagent.document.DocumentExtractionService;
 import com.liche.qqagent.log.ConversationTraceLogger;
 import com.liche.qqagent.media.MediaToolContextService;
@@ -191,6 +192,110 @@ class AgentOrchestratorGroupTest {
             assertTrue(prompt.endsWith(groupContent), prompt);
             // 当前这条已经在最后面单独给出，不再重复出现在背景里
             assertEquals(-1, prompt.indexOf("小明：在吗"), "当前消息不该重复进背景");
+        } finally {
+            perUserExecutors.shutdown();
+            batchScheduler.shutdownNow();
+        }
+    }
+
+    @Test
+    void groupPromptIsAppendedOnlyForGroupChats() {
+        ScheduledExecutorService batchScheduler = Executors.newSingleThreadScheduledExecutor();
+        PerUserExecutors perUserExecutors = new PerUserExecutors(1, 10, 1);
+        try {
+            MessageIdempotency idempotency = mock(MessageIdempotency.class);
+            UserService userService = mock(UserService.class);
+            CommandRegistry commands = mock(CommandRegistry.class);
+            ContextStore contextStore = mock(ContextStore.class);
+            MemoryLoader memoryLoader = mock(MemoryLoader.class);
+            AgentLoop agentLoop = mock(AgentLoop.class);
+            MemoryExtractionScheduler extractionScheduler = mock(MemoryExtractionScheduler.class);
+            ChatChannel channel = mock(ChatChannel.class);
+            MediaToolContextService mediaContext = mock(MediaToolContextService.class);
+
+            String groupContent = "【群成员 小明】在吗";
+            when(idempotency.tryAcquire(GROUP, "message-a")).thenReturn(true);
+            when(channel.channel()).thenReturn("qq");
+            when(userService.get(OWNER)).thenReturn(new UserProfile(OWNER, "笨鱼人设"));
+            when(commands.tryHandle(groupContent, OWNER)).thenReturn(Optional.empty());
+            when(memoryLoader.load(OWNER, groupContent))
+                    .thenReturn(new MemoryLoader.LoadedMemory("（核心）", "（工作）"));
+            when(contextStore.getRecent(GROUP)).thenReturn(List.of());
+            when(mediaContext.promptSection()).thenReturn("");
+            when(agentLoop.chat(eq(OWNER), eq("qq"), eq("qq"), anyString(), anyString(), anyString(),
+                    anyList(), anyString(), anyList(), anyList(), any())).thenReturn("在的");
+
+            AgentSettingsService settings = mock(AgentSettingsService.class);
+            when(settings.groupPrompt()).thenReturn("群里还有一个姐姐机器人");
+            when(settings.directPrompt()).thenReturn("私聊补充提示词");
+            when(settings.interruptEnabled()).thenReturn(true);
+            when(settings.groupHistoryLimit()).thenReturn(10);
+
+            AgentOrchestrator orchestrator = orchestrator(idempotency, userService, commands, contextStore,
+                    memoryLoader, agentLoop, extractionScheduler, channel, mediaContext, perUserExecutors,
+                    batchScheduler);
+            orchestrator.setAgentSettingsService(settings);
+
+            orchestrator.onInbound(InboundMessage.text("message-a", GROUP, groupContent, "qq", "qq"));
+
+            ArgumentCaptor<String> persona = ArgumentCaptor.forClass(String.class);
+            verify(agentLoop, timeout(2_000)).chat(eq(OWNER), eq("qq"), eq("qq"), persona.capture(),
+                    anyString(), anyString(), anyList(), anyString(), anyList(), anyList(), any());
+            assertTrue(persona.getValue().contains("笨鱼人设"), persona.getValue());
+            assertTrue(persona.getValue().contains("群里还有一个姐姐机器人"), persona.getValue());
+            assertTrue(!persona.getValue().contains("私聊补充提示词"), "群聊不该带私聊补充提示词");
+        } finally {
+            perUserExecutors.shutdown();
+            batchScheduler.shutdownNow();
+        }
+    }
+
+    @Test
+    void directPromptIsAppendedOnlyForPrivateChats() {
+        ScheduledExecutorService batchScheduler = Executors.newSingleThreadScheduledExecutor();
+        PerUserExecutors perUserExecutors = new PerUserExecutors(1, 10, 1);
+        try {
+            String userId = "user-1";
+            String content = "在吗";
+            MessageIdempotency idempotency = mock(MessageIdempotency.class);
+            UserService userService = mock(UserService.class);
+            CommandRegistry commands = mock(CommandRegistry.class);
+            ContextStore contextStore = mock(ContextStore.class);
+            MemoryLoader memoryLoader = mock(MemoryLoader.class);
+            AgentLoop agentLoop = mock(AgentLoop.class);
+            MemoryExtractionScheduler extractionScheduler = mock(MemoryExtractionScheduler.class);
+            ChatChannel channel = mock(ChatChannel.class);
+            MediaToolContextService mediaContext = mock(MediaToolContextService.class);
+
+            when(idempotency.tryAcquire(userId, "message-d")).thenReturn(true);
+            when(channel.channel()).thenReturn("qq");
+            when(userService.get(userId)).thenReturn(new UserProfile(userId, "笨鱼人设"));
+            when(commands.tryHandle(content, userId)).thenReturn(Optional.empty());
+            when(memoryLoader.load(userId, content))
+                    .thenReturn(new MemoryLoader.LoadedMemory("（核心）", "（工作）"));
+            when(contextStore.getRecent(userId)).thenReturn(List.of());
+            when(mediaContext.promptSection()).thenReturn("");
+            when(agentLoop.chat(eq(userId), eq("qq"), eq("qq"), anyString(), anyString(), anyString(),
+                    anyList(), anyString(), anyList(), anyList(), any())).thenReturn("在的");
+
+            AgentSettingsService settings = mock(AgentSettingsService.class);
+            when(settings.groupPrompt()).thenReturn("群里还有一个姐姐机器人");
+            when(settings.directPrompt()).thenReturn("私聊补充提示词");
+            when(settings.interruptEnabled()).thenReturn(true);
+
+            AgentOrchestrator orchestrator = orchestrator(idempotency, userService, commands, contextStore,
+                    memoryLoader, agentLoop, extractionScheduler, channel, mediaContext, perUserExecutors,
+                    batchScheduler);
+            orchestrator.setAgentSettingsService(settings);
+
+            orchestrator.onInbound(InboundMessage.text("message-d", userId, content, "qq", "qq"));
+
+            ArgumentCaptor<String> persona = ArgumentCaptor.forClass(String.class);
+            verify(agentLoop, timeout(2_000)).chat(eq(userId), eq("qq"), eq("qq"), persona.capture(),
+                    anyString(), anyString(), anyList(), anyString(), anyList(), anyList(), any());
+            assertTrue(persona.getValue().contains("笨鱼人设"), persona.getValue());
+            assertTrue(persona.getValue().contains("私聊补充提示词"), persona.getValue());
+            assertTrue(!persona.getValue().contains("群里还有一个姐姐机器人"), "私聊不该带群聊补充提示词");
         } finally {
             perUserExecutors.shutdown();
             batchScheduler.shutdownNow();

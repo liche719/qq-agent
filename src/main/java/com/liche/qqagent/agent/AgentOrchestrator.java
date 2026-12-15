@@ -105,6 +105,14 @@ public class AgentOrchestrator {
         return groupIdentityResolver == null ? conversationId : groupIdentityResolver.identityFor(conversationId);
     }
 
+    /** 运行时设置（2026-12-15）：群聊历史条数/补充提示词/消息处理方式都从这里读，改完立刻生效 */
+    private com.liche.qqagent.config.AgentSettingsService agentSettingsService;
+
+    @Autowired(required = false)
+    public void setAgentSettingsService(com.liche.qqagent.config.AgentSettingsService agentSettingsService) {
+        this.agentSettingsService = agentSettingsService;
+    }
+
     /** 群聊历史缓冲（2026-12-15）：被 @ 时把群里最近的对话垫进模型输入；用 setter 注入 */
     private GroupHistoryStore groupHistoryStore;
 
@@ -132,7 +140,12 @@ public class AgentOrchestrator {
         if (batch.messageIds() != null) {
             currentIds.addAll(batch.messageIds());
         }
-        java.util.List<GroupHistoryStore.Line> lines = groupHistoryStore.recent(userId, groupHistoryLimit);
+        int historyLimit = agentSettingsService != null
+                ? agentSettingsService.groupHistoryLimit() : groupHistoryLimit;
+        if (historyLimit <= 0) {
+            return content;
+        }
+        java.util.List<GroupHistoryStore.Line> lines = groupHistoryStore.recent(userId, historyLimit);
         java.util.List<GroupHistoryStore.Line> background = new java.util.ArrayList<>();
         for (GroupHistoryStore.Line line : lines) {
             if (!currentIds.contains(line.messageId())) {
@@ -303,7 +316,9 @@ public class AgentOrchestrator {
 
     private void enqueueBatch(InboundMessageBatch batch) {
         // 这一轮还在跑：把消息塞进去，让模型下一次调模型前看到，而不是另起一轮（2026-10-22）
-        if (TurnSteering.busy(batch.userId())) {
+        // 2026-12-15：消息处理方式改成「排队」时（面板/设置接口），不插话，等当前这轮结束再处理
+        boolean steerMode = agentSettingsService == null || agentSettingsService.interruptEnabled();
+        if (steerMode && TurnSteering.busy(batch.userId())) {
             boolean queued = TurnSteering.push(batch);
             log.info("消息并入进行中的一轮 user={} count={} queued={}", batch.userId(),
                     batch.messages().size(), queued);
@@ -880,9 +895,25 @@ public class AgentOrchestrator {
             allImages.addAll(videoFrameImages);
         }
         // 陪练模式只追加一段额外要求，用户自己的人设保持不动
+        String persona = CoachPresets.withMode(profile.getPersona(), profile.getCoachMode());
+        // 2026-12-15：面板的「私聊/群聊补充提示词」追加在人设后面（参考 dsh-qqbot 的 directPrompt/groupPrompt）
+        String extraPrompt = extraPromptFor(batch.userId());
+        if (extraPrompt != null && !extraPrompt.isBlank()) {
+            persona = persona == null || persona.isBlank()
+                    ? extraPrompt : persona + NEWLINE + NEWLINE + extraPrompt;
+        }
         return agentLoop.chat(userId, batch.botId(), batch.channel(),
-                CoachPresets.withMode(profile.getPersona(), profile.getCoachMode()), memory.coreSection(),
+                persona, memory.coreSection(),
                 memory.workSection(), history, agentText, allImages, documents, sink);
+    }
+
+    /** 按会话类型取补充提示词：群聊走群聊那份，私聊走私聊那份（没有就返回空） */
+    private String extraPromptFor(String conversationId) {
+        if (agentSettingsService == null) {
+            return null;
+        }
+        return com.liche.qqagent.channel.ConversationIds.isQqGroup(conversationId)
+                ? agentSettingsService.groupPrompt() : agentSettingsService.directPrompt();
     }
 
     // Persists short-term and conversation memory and schedules autonomous extraction.

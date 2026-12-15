@@ -24,6 +24,14 @@ public class GroupIdentityResolver {
     private final AlertProperties alertProperties;
     private final boolean borrowOwner;
 
+    /** 运行时设置（2026-12-15）：面板改了「群聊沿用主人设与记忆」立刻生效；用 setter 注入，别动构造器 */
+    private com.liche.qqagent.config.AgentSettingsService agentSettingsService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAgentSettingsService(com.liche.qqagent.config.AgentSettingsService agentSettingsService) {
+        this.agentSettingsService = agentSettingsService;
+    }
+
     public GroupIdentityResolver(AlertProperties alertProperties,
                                  @Value("${qq.group-as-owner:true}") boolean borrowOwner) {
         this.alertProperties = alertProperties;
@@ -32,7 +40,8 @@ public class GroupIdentityResolver {
 
     /** 会话 id → 本次对话该用的身份 id（人设 / 记忆 / 工具） */
     public String identityFor(String conversationId) {
-        if (!borrowOwner || !ConversationIds.isQqGroup(conversationId)) {
+        boolean enabled = agentSettingsService != null ? agentSettingsService.groupAsOwner() : borrowOwner;
+        if (!enabled || !ConversationIds.isQqGroup(conversationId)) {
             return conversationId;
         }
         String owner = alertProperties == null ? null : alertProperties.getQqOpenid();

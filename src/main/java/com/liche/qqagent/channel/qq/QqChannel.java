@@ -62,6 +62,9 @@ public class QqChannel implements ChatChannel {
     /** 全量消息模式下是否必须 @ 才回（默认 true；false 时任何人类群消息都回） */
     @Value("${qq.group-require-mention:true}")
     private boolean groupRequireMention = true;
+    /** 运行时设置（2026-12-15）：面板改了「群聊仅回复 @ 机器人」立刻生效 */
+    @Autowired(required = false)
+    private com.liche.qqagent.config.AgentSettingsService agentSettingsService;
     private final long apiConnectTimeoutSeconds;
     private final long apiReadTimeoutSeconds;
     private final long websocketConnectTimeoutSeconds;
@@ -845,7 +848,9 @@ public class QqChannel implements ChatChannel {
                     message.messageId(), speaker, message.content(), message.bot());
         }
         boolean mentioned = atEvent || QqMessageMapper.addressedToSelf(data, selfOpenid, appId);
-        boolean addressed = mentioned || (!groupRequireMention && !message.bot());
+        boolean requireMention = agentSettingsService != null
+                ? agentSettingsService.groupRequireMention() : groupRequireMention;
+        boolean addressed = mentioned || (!requireMention && !message.bot());
         if (!addressed) {
             log.debug("[qq] group message ignored (not addressed) group={} bot={}",
                     message.groupOpenid(), message.bot());
