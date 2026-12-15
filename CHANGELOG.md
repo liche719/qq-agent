@@ -13,6 +13,17 @@
 
 ## 2026-12-15
 
+### 笨鱼群聊（QQ 群）
+- `QQ_GROUP_ENABLED=true`（compose 新增透传 `QQ_GROUP_ENABLED` / `QQ_GROUP_AS_OWNER`；线上 `.env` 已设）
+- 事件：支持 `GROUP_AT_MESSAGE_CREATE`（被 @）与全量模式 `GROUP_MESSAGE_CREATE`（仅当 @ 自己时才接，
+  剥掉 `<@...>` 标记；不 @ 静默忽略；bot 消息继续忽略防互刷）
+- 群聊身份：新增 `ConversationIds` / `GroupIdentityResolver`；群会话 id `qq-group:<group_openid>`
+  负责会话历史与回复目标，人设/记忆/工具默认借用机主（`qq.group-as-owner=true`，`ALERT_QQ_OPENID`）；
+  群聊**不调度记忆提取**（不往主人记忆写）；斜杠命令先剥「【群成员 xxx】」前缀并按机主身份处理
+- 单测：`GroupIdentityResolverTest` 3、`QqMessageMapperTest` 4、`AgentOrchestratorGroupTest` 2；
+  全量 488 通过（2 skipped）
+- **提交** `4e1cb5e`
+
 ### 记忆周报 + 整理建议（A+B 合一）
 - 新增 `MemoryWeeklyService` / `MemoryWeeklyJob`（每周日 20:00，`memory.weekly-report-cron`）+
   表 `memory_weekly_report`（`deploy/postgres/V33__memory_weekly_report.sql`，已先在线上建表）
