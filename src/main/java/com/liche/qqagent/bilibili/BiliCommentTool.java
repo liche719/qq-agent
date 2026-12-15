@@ -44,9 +44,10 @@ public class BiliCommentTool implements com.liche.qqagent.tool.AgentToolProvider
         this(client, guard, comments, chatModels == null ? null : chatModels.getIfAvailable(), imageClient);
     }
 
-    private BiliCommentTool(BilibiliClient client, BiliCommentGuard guard, BiliCommentLogRepository comments,
-                            dev.langchain4j.model.chat.ChatModel chatModel,
-                            com.liche.qqagent.media.ImageGenClient imageClient) {
+    /** 包内可见：单测直接构造（生产走上面那个 @Autowired 构造器） */
+    BiliCommentTool(BilibiliClient client, BiliCommentGuard guard, BiliCommentLogRepository comments,
+                    dev.langchain4j.model.chat.ChatModel chatModel,
+                    com.liche.qqagent.media.ImageGenClient imageClient) {
         this.comments = comments;
         this.chatModel = chatModel;
         this.client = client;
@@ -135,18 +136,35 @@ public class BiliCommentTool implements com.liche.qqagent.tool.AgentToolProvider
         if (mine.isEmpty()) {
             return ToolBusinessResult.success("你还没在 B 站发过评论，没有人会回复你。");
         }
+        String myMid = client.myMid();
         java.util.List<String> lines = new java.util.ArrayList<>();
+        java.util.Set<Long> seenReplies = new java.util.HashSet<>();
+        int failed = 0;
+        String firstFailure = "";
         for (BiliCommentLog log : mine) {
+            // 楼中楼回复的台账记的是 root_rpid（根评论）；查回复接口的 root 必须是根评论 id。
+            // 拿自己那条回复的 rpid 当 root 查不到东西——别人回它那条回复的话就永远看不见。
+            long root = log.getRootRpid() > 0 ? log.getRootRpid() : log.getRpid();
             java.util.List<BilibiliClient.CommentReply> replies;
             try {
-                replies = client.replies(log.getAid(), log.getRpid(), perComment);
+                replies = client.replies(log.getAid(), root, perComment);
             } catch (Exception exception) {
-                // 单条拉失败不影响其他条（风控 -352 很常见）
+                // 单条拉失败不影响其他条（风控 -352 很常见）；但全失败不能冒充"没人回复"
+                failed++;
+                if (firstFailure.isBlank()) {
+                    firstFailure = shortReason(exception);
+                }
                 continue;
             }
             for (BilibiliClient.CommentReply reply : replies) {
-                if (reply.rpid() == log.getRpid() || reply.message().isBlank()) {
+                // 回复台账只认"别人回它这条回复"的：否则同一楼里的回复会被顶层评论和回复各列一遍
+                if (log.getRootRpid() > 0 && reply.parentRpid() != log.getRpid()) {
                     continue;
+                }
+                if (reply.rpid() == log.getRpid() || reply.rpid() == root || reply.message().isBlank()
+                        || (!myMid.isBlank() && myMid.equals(String.valueOf(reply.mid())))
+                        || !seenReplies.add(reply.rpid())) {
+                    continue; // 跳过根评论本身、自己发的、重复列出的
                 }
                 if (comments.existsByParentRpidAndResultCode(reply.rpid(), 0)) {
                     continue; // 已经回过了
@@ -158,9 +176,23 @@ public class BiliCommentTool implements com.liche.qqagent.tool.AgentToolProvider
             }
         }
         if (lines.isEmpty()) {
+            if (failed == mine.size()) {
+                // BilibiliClient.replies 特意把非 0 业务码抛出来、不返回空列表，就是为了别让调用方
+                // 把"拉失败"说成"没人回复"；这里全失败时必须如实说失败。
+                return ToolBusinessResult.failure("拉回复失败了（" + firstFailure
+                        + "），不是没人回复——登录态可能过期或被风控，过会儿再看。");
+            }
+            if (failed > 0) {
+                return ToolBusinessResult.success("有 " + failed + " 条评论的回复没拉到（" + firstFailure
+                        + "），拉到的那些下面还没有新回复。");
+            }
             return ToolBusinessResult.success("你发过的评论下面还没有人回复你（或者都已经回过了）。");
         }
-        return ToolBusinessResult.success("有 " + lines.size() + " 条新回复：\n" + String.join("\n", lines));
+        String text = "有 " + lines.size() + " 条新回复：\n" + String.join("\n", lines);
+        if (failed > 0) {
+            text += "\n（另有 " + failed + " 条评论的回复没拉到：" + firstFailure + "）";
+        }
+        return ToolBusinessResult.success(text);
     }
 
     @Tool(value = "在 B 站视频下发评论、或回复某条评论。message 用 draftBilibiliComment 的结果，**别自己现编**。")

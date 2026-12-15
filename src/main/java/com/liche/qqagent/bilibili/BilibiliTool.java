@@ -94,6 +94,11 @@ public class BilibiliTool implements AgentToolProvider {
             // 长度约束写进工具结果（2026-10-22）：只在系统提示词里写"80 字"，实测看视频后
             // 仍然会回 600+ 字；工具结果是模型当下必读的，放在这里比系统提示词管用。
             out.append("（回答提示：只讲最要紧的 2–3 点，200 字以内；他明确要详细时才展开）\n");
+            // 简介要放在"拿不到分P"之前：那条失败分支会告诉模型"你只看到了标题和简介"，
+            // 之前简介在后面才拼，结果是让模型说看到了工具结果里根本没有的简介。
+            if (!info.desc().isBlank()) {
+                out.append("简介：").append(clip(info.desc(), DESC_PREVIEW_CHARS)).append('\n');
+            }
 
             if (info.pages().isEmpty()) {
                 recordView(info.bvid(), info.title(), BiliViewLog.OUTCOME_FAILED, "拿不到分P信息");
@@ -106,11 +111,8 @@ public class BilibiliTool implements AgentToolProvider {
                 out.append("分P：第 ").append(page.index()).append('/').append(info.pages().size())
                         .append(" P（").append(page.title()).append("）\n");
             }
-            if (!info.desc().isBlank()) {
-                out.append("简介：").append(clip(info.desc(), DESC_PREVIEW_CHARS)).append('\n');
-            }
 
-            BilibiliClient.Transcript transcript = client.transcript(info.bvid(), page.cid(), maxTranscriptChars);
+            BilibiliClient.Transcript transcript = transcriptOrUnavailable(info.bvid(), page.cid());
 
             // 2026-10-21：先让视频模型把画面看一遍，字幕降级成"附带信息"。
             // 原来的顺序是「没字幕才抽帧」，而抽帧看到的是每 4 秒一张的静态切片——
@@ -478,6 +480,19 @@ public class BilibiliTool implements AgentToolProvider {
 
     private static String shortReason(Exception e) {
         return com.liche.qqagent.support.Texts.errorReason(e, 60);
+    }
+
+    /**
+     * 取字幕；接口抽风只降级成"没字幕"，不能把整条视频判死——视频模型看画面才是主干，
+     * 字幕只是附带；走字幕/抽帧的老路时，也要继续往前走到抽帧兜底。
+     */
+    private BilibiliClient.Transcript transcriptOrUnavailable(String bvid, long cid) {
+        try {
+            return client.transcript(bvid, cid, maxTranscriptChars);
+        } catch (Exception exception) {
+            return new BilibiliClient.Transcript(false, "取字幕失败（" + shortReason(exception) + "）",
+                    "", false, "");
+        }
     }
 
     private BilibiliClient.Page pickPage(BilibiliClient.VideoInfo info, BilibiliClient.VideoRef ref) {

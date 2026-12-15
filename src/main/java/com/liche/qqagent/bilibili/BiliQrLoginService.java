@@ -16,6 +16,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.EnumMap;
@@ -101,7 +103,7 @@ public class BiliQrLoginService {
         }
         try {
             Response response = http.newCall(new Request.Builder()
-                    .url(POLL + "?qrcode_key=" + key + "&source=main-fe-header")
+                    .url(pollUrl(key))
                     .header("User-Agent", UA)
                     .header("Referer", "https://www.bilibili.com/")
                     .header("Origin", "https://www.bilibili.com")
@@ -191,6 +193,12 @@ public class BiliQrLoginService {
         }
     }
 
+    /** 轮询地址；key 是前端传回来的参数，必须转义（否则其中的 {@code &} 会被当成新参数） */
+    static String pollUrl(String key) {
+        String encoded = URLEncoder.encode(key == null ? "" : key, StandardCharsets.UTF_8).replace("+", "%20");
+        return POLL + "?qrcode_key=" + encoded + "&source=main-fe-header";
+    }
+
     /** Set-Cookie 多行合并成一条请求头，同名以后者为准 */
     public static String mergeSetCookies(List<String> setCookies) {
         Map<String, String> merged = new LinkedHashMap<>();
@@ -222,7 +230,7 @@ public class BiliQrLoginService {
         return cookie.toString();
     }
 
-    private String stateOf(int code) {
+    static String stateOf(int code) {
         return switch (code) {
             // 2026-10-20 实测：**登录成功时 data.code 是 0**（不是 86100）。
             // 按参考实现只认 86100 的话，成功那一帧会被当成 unknown 跳过，紧接着码被消费变成 86038，
@@ -235,7 +243,7 @@ public class BiliQrLoginService {
         };
     }
 
-    private String textOf(int code) {
+    static String textOf(int code) {
         return switch (code) {
             case 0, 86100 -> "登录成功，凭据已保存";
             case 86101 -> "等待扫码（用 B 站手机客户端扫）";

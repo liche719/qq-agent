@@ -2,6 +2,7 @@ package com.liche.qqagent.bilibili;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -74,7 +75,7 @@ public class BilibiliClient {
                           @Value("${bilibili.sessdata:}") String sessdata,
                           @Value("${bilibili.timeout-seconds:20}") int timeoutSeconds) {
         this.objectMapper = objectMapper;
-        this.envCookie = buildCookieHeader(sessdata);
+        this.envCookie = BiliClientCookieSupport.normalize(sessdata);
         int timeout = Math.max(3, Math.min(120, timeoutSeconds));
         this.http = new OkHttpClient.Builder()
                 .connectTimeout(Duration.ofSeconds(Math.min(timeout, 8)))
@@ -246,8 +247,22 @@ public class BilibiliClient {
         }
         String encoded = URLEncoder.encode(keyword, StandardCharsets.UTF_8).replace("+", "%20");
         JsonNode root = get(API + "/x/web-interface/search/type?search_type=video&keyword=" + encoded, HOME);
-        if (root.path("code").asInt(-1) != 0) {
-            return null;
+        return matchSearchTitle(root, keyword);
+    }
+
+    /**
+     * 从搜索响应里挑出**标题逐字一致**的那条；没有就返回 null。
+     *
+     * <p>业务码非 0 时**不能**返回 null：那会被上游说成「搜过了，没有标题一致的视频」，
+     * 而实际可能是风控/参数错误。这里抛确定性失败，让模型如实说搜索失败、要链接。
+     */
+    static String matchSearchTitle(JsonNode root, String keyword) {
+        int code = root.path("code").asInt(-1);
+        if (code != 0) {
+            String message = root.path("message").asText("");
+            throw new BilibiliException("按标题去 B 站搜失败（" + code
+                    + (message.isBlank() ? "" : "：" + message)
+                    + "），这次没法确认是哪条视频，让他把链接或 BV 号发来。");
         }
         String wanted = normalizeTitle(keyword);
         for (JsonNode item : root.path("data").path("result")) {
@@ -405,7 +420,7 @@ public class BilibiliClient {
     }
 
     /** {@code "12:34"} / {@code "1:02:03"} → 秒；解析不了给 0 */
-    private static int seconds(String durationText) {
+    static int seconds(String durationText) {
         if (durationText == null || durationText.isBlank()) {
             return 0;
         }
@@ -499,7 +514,7 @@ public class BilibiliClient {
     }
 
     /** 字幕轨在返回体里的位置有好几种写法（新版/旧版/不同视频），逐个试。 */
-    private static JsonNode findSubtitles(JsonNode data) {
+    static JsonNode findSubtitles(JsonNode data) {
         if (data == null || !data.isObject()) {
             return null;
         }
@@ -512,16 +527,20 @@ public class BilibiliClient {
         return null;
     }
 
-    /** 中文字幕优先，其次 AI 字幕，最后随便挑一条。 */
-    private static JsonNode pick(List<JsonNode> tracks) {
+    /**
+     * 中文字幕优先（人工 > AI），其次其他人工字幕，最后随便挑一条。
+     *
+     * <p>不能把 {@code ai-zh} 和 {@code zh-CN}/{@code zh-Hans} 放在同一档：B 站同时给人工中文字幕
+     * 和 AI 中文字幕时，AI 轨常排在前面，同档取第一条会优先选中 AI 字幕（与"人工中文字幕优先"的本意相反）。
+     */
+    static JsonNode pick(List<JsonNode> tracks) {
         for (JsonNode track : tracks) {
-            String lan = track.path("lan").asText("").toLowerCase(Locale.ROOT);
-            if (lan.contains("zh-cn") || lan.contains("zh-hans") || lan.contains("ai-zh")) {
+            if (isHumanChinese(track)) {
                 return track;
             }
         }
         for (JsonNode track : tracks) {
-            if (track.path("lan").asText("").toLowerCase(Locale.ROOT).startsWith("zh")) {
+            if (track.path("lan").asText("").toLowerCase(Locale.ROOT).contains("ai-zh")) {
                 return track;
             }
         }
@@ -531,6 +550,12 @@ public class BilibiliClient {
             }
         }
         return tracks.get(0);
+    }
+
+    /** 人工中文字幕（zh-CN / zh-Hans / zh-TW…）；{@code ai-zh} 不算。 */
+    private static boolean isHumanChinese(JsonNode track) {
+        String lan = track.path("lan").asText("").toLowerCase(Locale.ROOT);
+        return lan.startsWith("zh");
     }
 
     private List<String> downloadSubtitle(String url) throws IOException {
@@ -547,7 +572,7 @@ public class BilibiliClient {
         return lines;
     }
 
-    private static String timestamp(double seconds) {
+    static String timestamp(double seconds) {
         int total = (int) Math.max(0, Math.floor(seconds));
         int hours = total / 3600;
         int minutes = (total % 3600) / 60;
@@ -558,19 +583,46 @@ public class BilibiliClient {
 
     /** 只看一跳，并且要求跳转目标仍然是 B 站域名——短链是用户给的，不能盲目跟随。 */
     private String followOneHop(String url) throws IOException {
-        Request request = new Request.Builder().url(url).header("User-Agent", USER_AGENT)
-                .header("Referer", HOME).get().build();
+        Request request;
+        try {
+            request = new Request.Builder().url(url).header("User-Agent", USER_AGENT)
+                    .header("Referer", HOME).get().build();
+        } catch (IllegalArgumentException malformed) {
+            // 用户发来的链接格式不对是确定性失败，不能当网络故障丢给框架重试
+            throw new BilibiliException("这个链接格式不对，把完整的 B 站链接或 BV 号发我。");
+        }
         try (Response response = redirectProbe.newCall(request).execute()) {
             String location = response.header("Location");
             if (location == null || location.isBlank()) {
                 return url;
             }
-            String lowered = location.toLowerCase(Locale.ROOT);
-            if (!lowered.contains("bilibili.com") && !lowered.contains("b23.tv")) {
+            HttpUrl resolved = request.url().resolve(location);
+            String target = resolved == null ? "" : resolved.toString();
+            if (!isBilibiliUrl(target)) {
                 throw new BilibiliException("这个短链跳到的不是 B 站，我不跟。");
             }
-            return location;
+            return target;
         }
+    }
+
+    /**
+     * 跳转目标是不是 B 站（或其短链）域名。
+     *
+     * <p>不能用 {@code contains("bilibili.com")}：{@code https://evil.com/?u=bilibili.com}
+     * 和 {@code https://www.bilibili.com.evil.com/} 都会蒙混过关（前者还能带出任意 BV 号）。
+     */
+    static boolean isBilibiliUrl(String url) {
+        HttpUrl parsed = url == null ? null : HttpUrl.parse(url);
+        if (parsed == null) {
+            return false;
+        }
+        String scheme = parsed.scheme();
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            return false;
+        }
+        String host = parsed.host().toLowerCase(Locale.ROOT);
+        return host.equals("bilibili.com") || host.endsWith(".bilibili.com")
+                || host.equals("b23.tv") || host.endsWith(".b23.tv");
     }
 
     private JsonNode get(String url, String referer) throws IOException {
@@ -813,48 +865,6 @@ public class BilibiliClient {
             return "登录态失效了（B 站返回 " + code + "）。";
         }
         return "取视频信息失败：" + (message == null || message.isBlank() ? "错误码 " + code : message);
-    }
-
-    /**
-     * 把配置里的登录信息整理成 Cookie 头。照抄参考实现：扫码登录存的是整条 Cookie 串，
-     * 手工填的通常只有 SESSDATA 的值；两者都要认。缺 buvid3 时补一个随机值。
-     */
-    static String buildCookieHeader(String input) {
-        String raw = input == null ? "" : input.trim();
-        if (raw.isBlank()) {
-            return "";
-        }
-        String header;
-        if (raw.contains("=")) {
-            StringBuilder joined = new StringBuilder();
-            for (String part : raw.split("[;\\r\\n]+")) {
-                String trimmed = part.trim();
-                if (trimmed.isEmpty()) {
-                    continue;
-                }
-                if (joined.length() > 0) {
-                    joined.append("; ");
-                }
-                joined.append(trimmed);
-            }
-            header = joined.toString();
-        } else {
-            header = "SESSDATA=" + raw;
-        }
-        if (!header.toLowerCase(Locale.ROOT).contains("buvid3=")) {
-            header += "; buvid3=" + randomBuvid();
-        }
-        return header;
-    }
-
-    private static String randomBuvid() {
-        String hex = "0123456789ABCDEF";
-        StringBuilder value = new StringBuilder(32);
-        java.util.Random random = new java.util.Random();
-        for (int i = 0; i < 32; i++) {
-            value.append(hex.charAt(random.nextInt(hex.length())));
-        }
-        return value + "infoc";
     }
 
     private static Integer intOrNull(String text, Pattern pattern) {

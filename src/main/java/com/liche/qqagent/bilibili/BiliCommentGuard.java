@@ -84,10 +84,12 @@ public class BiliCommentGuard {
         if (text.length() > maxChars) {
             return Optional.of("评论太长（" + text.length() + " 字，上限 " + maxChars + "），压缩一下再说。");
         }
-        if (text.contains("http://") || text.contains("https://")) {
+        // 按小写判：原来只认小写 http(s)://，`HTTPS://...` 能直接绕过"不放链接"这条闸
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("http://") || lower.contains("https://")
+                || lower.contains("www.") || lower.contains("b23.tv")) {
             return Optional.of("评论里不放链接（容易被判广告）。");
         }
-        String lower = text.toLowerCase(java.util.Locale.ROOT);
         for (String bad : FORBIDDEN) {
             if (lower.contains(bad)) {
                 return Optional.of("评论里出现了不该公开的东西（" + bad + "），换一段话。");
