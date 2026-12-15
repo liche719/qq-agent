@@ -430,7 +430,6 @@ qq:
   group-history-limit: ${QQ_GROUP_HISTORY_LIMIT:10}
   # 2026-12-15 运行时设置（/api/admin/settings 面板覆盖优先，改完立刻生效；见 AgentSettingsService）
   # 这里只是没有覆盖时的配置默认值
-  direct-prompt: ${QQ_DIRECT_PROMPT:}
   group-prompt: ${QQ_GROUP_PROMPT:}
   message-handling-mode: ${QQ_MESSAGE_HANDLING_MODE:interrupt}
   # 2026-12-15 访问白名单（逗号/换行分隔；留空=不限制；设置后台可改）

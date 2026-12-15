@@ -69,6 +69,9 @@ public class QqChannel implements ChatChannel {
     /** 待答选择题（2026-12-15）：发按钮题时登记、点击回调时认领 */
     @Autowired(required = false)
     private ChoicePromptService choicePrompts;
+    /** 群聊机器人互聊闸门（2026-12-15）：偶尔接另一个机器人的话，防无限循环/离线空耗 */
+    @Autowired(required = false)
+    private com.liche.qqagent.agent.GroupChatGovernor groupChatGovernor;
     private final long apiConnectTimeoutSeconds;
     private final long apiReadTimeoutSeconds;
     private final long websocketConnectTimeoutSeconds;
@@ -227,6 +230,8 @@ public class QqChannel implements ChatChannel {
     private final QqReplyWindow replyWindow = new QqReplyWindow();
     /** userId -> 最近消息 id（被动回复用） */
     private final ConcurrentMap<String, String> lastBotMsgIds = new ConcurrentHashMap<>();
+    /** 自己发出去的群消息 id（留最近 30 条）：平台回显自己的话时不当成别的机器人来触发互聊 */
+    private final ConcurrentMap<String, java.util.Deque<String>> ownMessageIds = new ConcurrentHashMap<>();
     /** conversationId + msgId -> 接收时间，用于指定消息的被动回复窗口判断。 */
     /** userId -> 输入状态续期任务 */
     private final ConcurrentMap<String, ScheduledFuture<?>> typingTasks = new ConcurrentHashMap<>();
@@ -856,6 +861,14 @@ public class QqChannel implements ChatChannel {
             log.debug("[qq] group ignored (not in allowlist) group={}", message.groupOpenid());
             return;
         }
+        String conversationId = QqMessages.groupConversationId(message.groupOpenid());
+        if (message.bot() && isOwnMessage(conversationId, message.messageId())) {
+            log.debug("[qq] ignore own group echo group={} msg={}", message.groupOpenid(), message.messageId());
+            return;
+        }
+        if (!message.bot() && groupChatGovernor != null) {
+            groupChatGovernor.recordHumanMessage(conversationId);
+        }
         String speaker = groupSpeakerLabel(message);
         QqAttachmentParser.Payload payload = message.attachments();
         // 2026-12-15 群聊补齐：和私聊一样处理结构化卡片（转发 B站/小程序）、表情语义、语音转写
@@ -868,13 +881,28 @@ public class QqChannel implements ChatChannel {
                     message.messageId(), card.arkType(), card.arkName(), card.fieldNames());
         }
         if (groupHistoryStore != null && !content.isBlank()) {
-            groupHistoryStore.record(QqMessages.groupConversationId(message.groupOpenid()),
-                    message.messageId(), speaker, content, message.bot());
+            groupHistoryStore.record(conversationId, message.messageId(), speaker, content, message.bot());
         }
         boolean mentioned = atEvent || QqMessageMapper.addressedToSelf(data, selfOpenid, appId);
         boolean requireMention = agentSettingsService != null
                 ? agentSettingsService.groupRequireMention() : groupRequireMention;
-        boolean addressed = mentioned || (!requireMention && !message.bot());
+        boolean addressed;
+        if (message.bot()) {
+            // 另一个机器人：受互聊闸门约束（冷却/连回上限/每日上限/机主活跃窗口/随机概率）
+            if (groupChatGovernor == null) {
+                addressed = false;
+            } else {
+                com.liche.qqagent.agent.GroupChatGovernor.Decision decision =
+                        groupChatGovernor.tryAcquireBotReply(conversationId, mentioned);
+                addressed = decision.allowed();
+                if (!addressed) {
+                    log.debug("[qq] group bot msg ignored group={} reason={}",
+                            message.groupOpenid(), decision.reason());
+                }
+            }
+        } else {
+            addressed = mentioned || !requireMention;
+        }
         if (!addressed) {
             log.debug("[qq] group message ignored (not addressed) group={} bot={}",
                     message.groupOpenid(), message.bot());
@@ -895,7 +923,6 @@ public class QqChannel implements ChatChannel {
         String groupOpenid = message.groupOpenid();
         String memberOpenid = message.memberOpenid();
         String msgId = message.messageId();
-        if (message.bot()) { log.info("[qq] ignore bot group msg -> group={}", groupOpenid); return; }
         if (payload.empty() && images.isEmpty() && content.isBlank()) {
             log.info("[qq] recv group (empty, no attachments) -> {}", groupOpenid);
             return;
@@ -1783,15 +1810,55 @@ public class QqChannel implements ChatChannel {
 
     // Sends a QQ message and optionally attaches the passive reply target.
     private String postMessage(String conversationId, String text, boolean markdown, String replyToMsgId) {
-        return messageSender().post(conversationId, text, markdown, replyToMsgId);
+        return messageSender().post(conversationId, localizeGroupMentions(conversationId, text),
+                markdown, replyToMsgId);
+    }
+
+    /**
+     * 2026-12-15：群聊里把模型写的 {@code @姐姐} 转成 QQ 的提及标记（姐姐的 AppID 来自设置）。
+     * 姐姐侧开了 requireMention 后，只有带这个标记的消息才会触发她。
+     */
+    private String localizeGroupMentions(String conversationId, String text) {
+        if (text == null || text.isBlank() || !QqMessages.isGroup(conversationId) || agentSettingsService == null) {
+            return text;
+        }
+        String sisterAppId = agentSettingsService.sisterBotAppId();
+        if (sisterAppId == null || sisterAppId.isBlank()) {
+            return text;
+        }
+        String marker = "<@!" + sisterAppId.trim() + ">";
+        return text.replace("@姐姐", marker).replace("＠姐姐", marker);
     }
 
     private void rememberBotMessageId(String userId, String response) {
         if (response == null || response.isBlank()) return;
         try {
             String messageId = objectMapper.readTree(response).path("id").asText("");
-            if (!messageId.isBlank()) lastBotMsgIds.put(userId, messageId);
+            if (!messageId.isBlank()) {
+                lastBotMsgIds.put(userId, messageId);
+                java.util.Deque<String> own = ownMessageIds.computeIfAbsent(userId,
+                        key -> new java.util.ArrayDeque<>());
+                synchronized (own) {
+                    own.addLast(messageId);
+                    while (own.size() > 30) {
+                        own.removeFirst();
+                    }
+                }
+            }
         } catch (Exception ignored) {
+        }
+    }
+
+    private boolean isOwnMessage(String conversationId, String messageId) {
+        if (conversationId == null || messageId == null || messageId.isBlank()) {
+            return false;
+        }
+        java.util.Deque<String> own = ownMessageIds.get(conversationId);
+        if (own == null) {
+            return false;
+        }
+        synchronized (own) {
+            return own.contains(messageId);
         }
     }
 

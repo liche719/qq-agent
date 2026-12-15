@@ -896,25 +896,35 @@ public class AgentOrchestrator {
         if (videoFrameImages != null) {
             allImages.addAll(videoFrameImages);
         }
-        String persona = profile.getPersona();
-        // 2026-12-15：面板的「私聊/群聊补充提示词」追加在人设后面（参考 dsh-qqbot 的 directPrompt/groupPrompt）
-        String extraPrompt = extraPromptFor(batch.userId());
-        if (extraPrompt != null && !extraPrompt.isBlank()) {
-            persona = persona == null || persona.isBlank()
-                    ? extraPrompt : persona + NEWLINE + NEWLINE + extraPrompt;
+        String persona = effectivePersona(userId, profile);
+        // 2026-12-15：私聊提示词已并入人设；群聊额外叠加「群聊补充提示词」
+        if (agentSettingsService != null
+                && com.liche.qqagent.channel.ConversationIds.isQqGroup(batch.userId())) {
+            String extraPrompt = agentSettingsService.groupPrompt();
+            if (extraPrompt != null && !extraPrompt.isBlank()) {
+                persona = persona == null || persona.isBlank()
+                        ? extraPrompt : persona + NEWLINE + NEWLINE + extraPrompt;
+            }
         }
         return agentLoop.chat(userId, batch.botId(), batch.channel(),
                 persona, memory.coreSection(),
                 memory.workSection(), history, agentText, allImages, documents, sink);
     }
 
-    /** 按会话类型取补充提示词：群聊走群聊那份，私聊走私聊那份（没有就返回空） */
-    private String extraPromptFor(String conversationId) {
-        if (agentSettingsService == null) {
-            return null;
+    /**
+     * 人设：机主优先用设置里的「人设 / 私聊提示词」（群聊借用的也是机主身份）；
+     * 没配就沿用用户档案里原来的 persona；其他用户用他们自己的。
+     */
+    private String effectivePersona(String identity, UserProfile profile) {
+        String profilePersona = profile == null ? null : profile.getPersona();
+        if (agentSettingsService != null && groupIdentityResolver != null
+                && groupIdentityResolver.isOwner(identity)) {
+            String configured = agentSettingsService.persona();
+            if (configured != null && !configured.isBlank()) {
+                return configured;
+            }
         }
-        return com.liche.qqagent.channel.ConversationIds.isQqGroup(conversationId)
-                ? agentSettingsService.groupPrompt() : agentSettingsService.directPrompt();
+        return profilePersona;
     }
 
     // Persists short-term and conversation memory and schedules autonomous extraction.

@@ -227,7 +227,6 @@ class AgentOrchestratorGroupTest {
 
             AgentSettingsService settings = mock(AgentSettingsService.class);
             when(settings.groupPrompt()).thenReturn("群里还有一个姐姐机器人");
-            when(settings.directPrompt()).thenReturn("私聊补充提示词");
             when(settings.interruptEnabled()).thenReturn(true);
             when(settings.groupHistoryLimit()).thenReturn(10);
 
@@ -243,7 +242,6 @@ class AgentOrchestratorGroupTest {
                     anyString(), anyString(), anyList(), anyString(), anyList(), anyList(), any());
             assertTrue(persona.getValue().contains("笨鱼人设"), persona.getValue());
             assertTrue(persona.getValue().contains("群里还有一个姐姐机器人"), persona.getValue());
-            assertTrue(!persona.getValue().contains("私聊补充提示词"), "群聊不该带私聊补充提示词");
         } finally {
             perUserExecutors.shutdown();
             batchScheduler.shutdownNow();
@@ -251,11 +249,11 @@ class AgentOrchestratorGroupTest {
     }
 
     @Test
-    void directPromptIsAppendedOnlyForPrivateChats() {
+    void ownerPersonaSettingOverridesProfileForPrivateChats() {
         ScheduledExecutorService batchScheduler = Executors.newSingleThreadScheduledExecutor();
         PerUserExecutors perUserExecutors = new PerUserExecutors(1, 10, 1);
         try {
-            String userId = "user-1";
+            String userId = OWNER;
             String content = "在吗";
             MessageIdempotency idempotency = mock(MessageIdempotency.class);
             UserService userService = mock(UserService.class);
@@ -269,7 +267,7 @@ class AgentOrchestratorGroupTest {
 
             when(idempotency.tryAcquire(userId, "message-d")).thenReturn(true);
             when(channel.channel()).thenReturn("qq");
-            when(userService.get(userId)).thenReturn(new UserProfile(userId, "笨鱼人设"));
+            when(userService.get(userId)).thenReturn(new UserProfile(userId, "档案里的旧人设"));
             when(commands.tryHandle(content, userId)).thenReturn(Optional.empty());
             when(memoryLoader.load(userId, content))
                     .thenReturn(new MemoryLoader.LoadedMemory("（核心）", "（工作）"));
@@ -279,8 +277,8 @@ class AgentOrchestratorGroupTest {
                     anyList(), anyString(), anyList(), anyList(), any())).thenReturn("在的");
 
             AgentSettingsService settings = mock(AgentSettingsService.class);
+            when(settings.persona()).thenReturn("设置里的人设");
             when(settings.groupPrompt()).thenReturn("群里还有一个姐姐机器人");
-            when(settings.directPrompt()).thenReturn("私聊补充提示词");
             when(settings.interruptEnabled()).thenReturn(true);
 
             AgentOrchestrator orchestrator = orchestrator(idempotency, userService, commands, contextStore,
@@ -293,9 +291,7 @@ class AgentOrchestratorGroupTest {
             ArgumentCaptor<String> persona = ArgumentCaptor.forClass(String.class);
             verify(agentLoop, timeout(2_000)).chat(eq(userId), eq("qq"), eq("qq"), persona.capture(),
                     anyString(), anyString(), anyList(), anyString(), anyList(), anyList(), any());
-            assertTrue(persona.getValue().contains("笨鱼人设"), persona.getValue());
-            assertTrue(persona.getValue().contains("私聊补充提示词"), persona.getValue());
-            assertTrue(!persona.getValue().contains("群里还有一个姐姐机器人"), "私聊不该带群聊补充提示词");
+            assertEquals("设置里的人设", persona.getValue(), "机主私聊用人设设置项（不再有单独的私聊补充提示词）");
         } finally {
             perUserExecutors.shutdown();
             batchScheduler.shutdownNow();

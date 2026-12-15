@@ -15,23 +15,22 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 笨鱼的运行时设置（2026-12-15，参考 {@code @tencent-connect/dsh-qqbot} 的设置页）。
+ * 笨鱼的运行时设置（2026-12-15，参考 {@code @tencent-connect/dsh-qqbot} 的设置页；面板「设置」页签）。
  *
- * <p>解决什么问题：原来群聊触发方式、群聊/私聊补充提示词、群聊历史条数、消息处理方式这些
- * 都是 {@code .env} + 重启才生效；而它们是"调一下看看效果、不合适马上改回来"的参数。
- * 现在统一存到 {@code agent_setting} 表，管理接口改完**立刻生效**，配置文件的默认值仍在
- * {@code application.yml} 里兜底。
+ * <p>解决什么问题：群聊触发方式、人设/群聊提示词、历史条数、消息处理方式、回复体验、机器人互聊等
+ * 原来都是 {@code .env} + 重启才生效；它们是"调一下看看效果、不合适马上改回来"的参数。
+ * 现在统一存到 {@code agent_setting} 表，管理接口改完**立刻生效**，配置文件的默认值兜底。
  *
  * <p>语义与 {@link LlmScenarioEffortService} 一致：**一行 = 一个设置被覆盖过**；
  * 没有行 = 配置默认；传 {@code null} 删除该行（恢复默认）；传空字符串则是"明确设成空"
- * （用于清空补充提示词）。读走内存缓存，模型调用线程不查库。
+ * （用于清空文本项）；非文本项传空串也按恢复默认处理（表单清空）。
  */
 @Service
 public class AgentSettingsService {
 
     private static final Logger log = LoggerFactory.getLogger(AgentSettingsService.class);
 
-    public static final String KEY_DIRECT_PROMPT = "directPrompt";
+    public static final String KEY_PERSONA = "persona";
     public static final String KEY_GROUP_PROMPT = "groupPrompt";
     public static final String KEY_GROUP_REQUIRE_MENTION = "groupRequireMention";
     public static final String KEY_GROUP_AS_OWNER = "groupAsOwner";
@@ -42,18 +41,38 @@ public class AgentSettingsService {
     public static final String KEY_TOOL_PROGRESS_ENABLED = "toolProgressEnabled";
     public static final String KEY_REPLY_SPLIT_ENABLED = "replySplitEnabled";
     public static final String KEY_STREAMING_ENABLED = "streamingEnabled";
+    public static final String KEY_SISTER_BOT_APP_ID = "sisterBotAppId";
+    public static final String KEY_GROUP_REPLY_BOTS = "groupReplyBots";
+    public static final String KEY_GROUP_BOT_COOLDOWN = "groupBotChatCooldownSeconds";
+    public static final String KEY_GROUP_BOT_MAX_CHAIN = "groupBotChatMaxChain";
+    public static final String KEY_GROUP_BOT_DAILY_LIMIT = "groupBotChatDailyLimit";
+    public static final String KEY_GROUP_BOT_HUMAN_WINDOW = "groupBotChatHumanWindowMinutes";
+    public static final String KEY_GROUP_BOT_CHANCE = "groupBotChatChancePercent";
 
     public static final String MODE_INTERRUPT = "interrupt";
     public static final String MODE_QUEUE = "queue";
 
     private static final int MAX_PROMPT_CHARS = 2000;
+    private static final int MAX_PERSONA_CHARS = 4000;
     private static final int MAX_HISTORY_LIMIT = 50;
+    private static final int MAX_OPENID_TEXT_CHARS = 2000;
+    private static final int MAX_APP_ID_CHARS = 64;
+
+    private static final boolean DEFAULT_GROUP_REPLY_BOTS = false;
+    private static final int DEFAULT_GROUP_BOT_COOLDOWN = 45;
+    private static final int DEFAULT_GROUP_BOT_MAX_CHAIN = 2;
+    private static final int DEFAULT_GROUP_BOT_DAILY_LIMIT = 24;
+    private static final int DEFAULT_GROUP_BOT_HUMAN_WINDOW = 30;
+    private static final int DEFAULT_GROUP_BOT_CHANCE = 50;
 
     private static final Set<String> KNOWN_KEYS = Set.of(
-            KEY_DIRECT_PROMPT, KEY_GROUP_PROMPT, KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER,
+            KEY_PERSONA, KEY_GROUP_PROMPT, KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER,
             KEY_GROUP_HISTORY_LIMIT, KEY_MESSAGE_HANDLING_MODE,
             KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS,
-            KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED);
+            KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED,
+            KEY_SISTER_BOT_APP_ID, KEY_GROUP_REPLY_BOTS, KEY_GROUP_BOT_COOLDOWN,
+            KEY_GROUP_BOT_MAX_CHAIN, KEY_GROUP_BOT_DAILY_LIMIT, KEY_GROUP_BOT_HUMAN_WINDOW,
+            KEY_GROUP_BOT_CHANCE);
 
     private final AgentSettingRepository repository;
     private final ZoneId zone;
@@ -61,7 +80,6 @@ public class AgentSettingsService {
     private final boolean defaultGroupAsOwner;
     private final int defaultGroupHistoryLimit;
     private final String defaultMessageHandlingMode;
-    private final String defaultDirectPrompt;
     private final String defaultGroupPrompt;
     private final String defaultAllowedC2cOpenids;
     private final String defaultAllowedGroupOpenids;
@@ -78,7 +96,6 @@ public class AgentSettingsService {
                                 @Value("${qq.group-as-owner:true}") boolean defaultGroupAsOwner,
                                 @Value("${qq.group-history-limit:10}") int defaultGroupHistoryLimit,
                                 @Value("${qq.message-handling-mode:interrupt}") String defaultMessageHandlingMode,
-                                @Value("${qq.direct-prompt:}") String defaultDirectPrompt,
                                 @Value("${qq.group-prompt:}") String defaultGroupPrompt,
                                 @Value("${qq.allowed-c2c-openids:}") String defaultAllowedC2cOpenids,
                                 @Value("${qq.allowed-group-openids:}") String defaultAllowedGroupOpenids,
@@ -91,7 +108,6 @@ public class AgentSettingsService {
         this.defaultGroupAsOwner = defaultGroupAsOwner;
         this.defaultGroupHistoryLimit = clampHistoryLimit(defaultGroupHistoryLimit);
         this.defaultMessageHandlingMode = normalizeMode(defaultMessageHandlingMode, MODE_INTERRUPT);
-        this.defaultDirectPrompt = defaultDirectPrompt == null ? "" : defaultDirectPrompt;
         this.defaultGroupPrompt = defaultGroupPrompt == null ? "" : defaultGroupPrompt;
         this.defaultAllowedC2cOpenids = defaultAllowedC2cOpenids == null ? "" : defaultAllowedC2cOpenids;
         this.defaultAllowedGroupOpenids = defaultAllowedGroupOpenids == null ? "" : defaultAllowedGroupOpenids;
@@ -113,8 +129,9 @@ public class AgentSettingsService {
         }
     }
 
-    public String directPrompt() {
-        return text(KEY_DIRECT_PROMPT, defaultDirectPrompt);
+    /** 人设 / 私聊提示词（空 = 用用户档案里原来的 persona） */
+    public String persona() {
+        return text(KEY_PERSONA, "");
     }
 
     public String groupPrompt() {
@@ -131,47 +148,78 @@ public class AgentSettingsService {
 
     /** 群聊被 @ 时带几条群历史作背景（0 = 不带） */
     public int groupHistoryLimit() {
-        String raw = overrides.get(KEY_GROUP_HISTORY_LIMIT);
-        if (raw == null) {
-            return defaultGroupHistoryLimit;
-        }
-        try {
-            return clampHistoryLimit(Integer.parseInt(raw.trim()));
-        } catch (NumberFormatException exception) {
-            return defaultGroupHistoryLimit;
-        }
+        return intValue(KEY_GROUP_HISTORY_LIMIT, defaultGroupHistoryLimit, 0, MAX_HISTORY_LIMIT);
     }
 
-    /** 私聊白名单（openid）；空集合 = 不限制 */
-    public java.util.Set<String> allowedC2cOpenids() {
-        return parseOpenidSet(text(KEY_ALLOWED_C2C_OPENIDS, defaultAllowedC2cOpenids), false);
+    /** {@link #MODE_QUEUE}（排队）或 {@link #MODE_INTERRUPT}（插话） */
+    public String messageHandlingMode() {
+        return normalizeMode(overrides.get(KEY_MESSAGE_HANDLING_MODE), defaultMessageHandlingMode);
     }
 
-    /** 是否展示工具调用进度（「正在搜索…」这类过程消息） */
+    public boolean interruptEnabled() {
+        return !MODE_QUEUE.equals(messageHandlingMode());
+    }
+
     public boolean toolProgressEnabled() {
         return bool(KEY_TOOL_PROGRESS_ENABLED, defaultToolProgressEnabled);
     }
 
-    /** 是否启用多气泡回复 */
     public boolean replySplitEnabled() {
         return bool(KEY_REPLY_SPLIT_ENABLED, defaultReplySplitEnabled);
     }
 
-    /** 是否允许流式输出（与多气泡冲突：开着时第一条气泡流式回放） */
     public boolean streamingEnabled() {
         return bool(KEY_STREAMING_ENABLED, defaultStreamingEnabled);
     }
 
+    /** 私聊白名单（openid）；空集合 = 不限制 */
+    public Set<String> allowedC2cOpenids() {
+        return parseOpenidSet(text(KEY_ALLOWED_C2C_OPENIDS, defaultAllowedC2cOpenids), false);
+    }
+
     /** 群白名单（group_openid，可带 qq-group: 前缀）；空集合 = 不限制 */
-    public java.util.Set<String> allowedGroupOpenids() {
+    public Set<String> allowedGroupOpenids() {
         return parseOpenidSet(text(KEY_ALLOWED_GROUP_OPENIDS, defaultAllowedGroupOpenids), true);
     }
 
-    private static java.util.Set<String> parseOpenidSet(String raw, boolean stripGroupPrefix) {
+    /** 姐姐（另一个机器人）的 QQ AppID：群聊里 @姐姐 占位符会转成对她的提及 */
+    public String sisterBotAppId() {
+        return text(KEY_SISTER_BOT_APP_ID, "");
+    }
+
+    /** 是否允许接另一个机器人的消息（受下方冷却/连回/每日/活跃窗口约束） */
+    public boolean groupReplyBots() {
+        return bool(KEY_GROUP_REPLY_BOTS, DEFAULT_GROUP_REPLY_BOTS);
+    }
+
+    public int groupBotChatCooldownSeconds() {
+        return intValue(KEY_GROUP_BOT_COOLDOWN, DEFAULT_GROUP_BOT_COOLDOWN, 0, 600);
+    }
+
+    public int groupBotChatMaxChain() {
+        return intValue(KEY_GROUP_BOT_MAX_CHAIN, DEFAULT_GROUP_BOT_MAX_CHAIN, 1, 10);
+    }
+
+    /** 0 = 不限 */
+    public int groupBotChatDailyLimit() {
+        return intValue(KEY_GROUP_BOT_DAILY_LIMIT, DEFAULT_GROUP_BOT_DAILY_LIMIT, 0, 200);
+    }
+
+    /** 0 = 不限 */
+    public int groupBotChatHumanWindowMinutes() {
+        return intValue(KEY_GROUP_BOT_HUMAN_WINDOW, DEFAULT_GROUP_BOT_HUMAN_WINDOW, 0, 1440);
+    }
+
+    /** 没被点名时接话概率（0 = 只在被 @/叫到时回；100 = 每次都接） */
+    public int groupBotChatChancePercent() {
+        return intValue(KEY_GROUP_BOT_CHANCE, DEFAULT_GROUP_BOT_CHANCE, 0, 100);
+    }
+
+    private static Set<String> parseOpenidSet(String raw, boolean stripGroupPrefix) {
         if (raw == null || raw.isBlank()) {
-            return java.util.Set.of();
+            return Set.of();
         }
-        java.util.Set<String> result = new java.util.LinkedHashSet<>();
+        Set<String> result = new java.util.LinkedHashSet<>();
         for (String part : raw.split("[\\s,，;；]+")) {
             String value = part.trim();
             if (value.isEmpty()) {
@@ -184,22 +232,12 @@ public class AgentSettingsService {
                 result.add(value);
             }
         }
-        return java.util.Set.copyOf(result);
-    }
-
-    /** {@link #MODE_QUEUE}（排队，等当前这轮跑完再处理）或 {@link #MODE_INTERRUPT}（插话，并入进行中的一轮） */
-    public String messageHandlingMode() {
-        String raw = overrides.get(KEY_MESSAGE_HANDLING_MODE);
-        return normalizeMode(raw, defaultMessageHandlingMode);
-    }
-
-    public boolean interruptEnabled() {
-        return !MODE_QUEUE.equals(messageHandlingMode());
+        return Set.copyOf(result);
     }
 
     /**
      * 更新若干设置项。key 不存在/值非法抛 {@link IllegalArgumentException}（调用方返回 400）。
-     * 值为 null 表示删除覆盖、恢复配置默认。
+     * 值为 null 表示删除覆盖、恢复配置默认；文本项空串是"明确设成空"，其它项空串等于恢复默认。
      */
     public synchronized Map<String, Object> update(Map<String, Object> body) {
         if (body != null) {
@@ -216,7 +254,6 @@ public class AgentSettingsService {
                 }
                 String stored = normalizeForStorage(key, value);
                 if (stored == null) {
-                    // 非文本项留空 = 恢复默认（表单的下拉/数字清空时发来空串）
                     repository.deleteById(key);
                     overrides.remove(key);
                     continue;
@@ -235,10 +272,15 @@ public class AgentSettingsService {
     /** 面板/管理接口用的完整快照：当前值、默认值、哪些被覆盖过，以及每项的标签/类型/说明 */
     public Map<String, Object> snapshot() {
         List<Map<String, Object>> items = new ArrayList<>();
-        String[] keys = {KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER, KEY_GROUP_HISTORY_LIMIT,
-                KEY_MESSAGE_HANDLING_MODE, KEY_GROUP_PROMPT, KEY_DIRECT_PROMPT,
+        String[] keys = {
+                KEY_PERSONA, KEY_GROUP_PROMPT,
+                KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER, KEY_GROUP_HISTORY_LIMIT,
+                KEY_MESSAGE_HANDLING_MODE,
+                KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED, KEY_TOOL_PROGRESS_ENABLED,
                 KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS,
-                KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED};
+                KEY_SISTER_BOT_APP_ID, KEY_GROUP_REPLY_BOTS, KEY_GROUP_BOT_COOLDOWN,
+                KEY_GROUP_BOT_MAX_CHAIN, KEY_GROUP_BOT_DAILY_LIMIT, KEY_GROUP_BOT_HUMAN_WINDOW,
+                KEY_GROUP_BOT_CHANCE};
         for (String key : keys) {
             items.add(item(key));
         }
@@ -264,10 +306,26 @@ public class AgentSettingsService {
         item.put("key", key);
         item.put("overridden", overrides.containsKey(key));
         switch (key) {
+            case KEY_PERSONA -> {
+                item.put("label", "人设 / 私聊提示词");
+                item.put("type", "textarea");
+                item.put("description", "笨鱼的性格与说话方式；私聊直接用它，群聊会再叠加群聊补充提示词");
+                item.put("maxLength", MAX_PERSONA_CHARS);
+                item.put("value", persona());
+                item.put("defaultValue", "");
+            }
+            case KEY_GROUP_PROMPT -> {
+                item.put("label", "群聊补充提示词");
+                item.put("type", "textarea");
+                item.put("description", "只在群聊里追加到人设后面（例如：姐姐是谁、什么时候该安静、想跟姐姐说话就写 @姐姐）");
+                item.put("maxLength", MAX_PROMPT_CHARS);
+                item.put("value", groupPrompt());
+                item.put("defaultValue", defaultGroupPrompt);
+            }
             case KEY_GROUP_REQUIRE_MENTION -> {
                 item.put("label", "群聊仅回复 @ 机器人的消息");
                 item.put("type", "boolean");
-                item.put("description", "关掉后，群里别人的每条人类消息都会回（另一个机器人的消息始终忽略）");
+                item.put("description", "关掉后群里别人的每条人类消息都会回（另一个机器人的消息由下方互聊开关单独控制）");
                 item.put("value", groupRequireMention());
                 item.put("defaultValue", defaultGroupRequireMention);
             }
@@ -292,24 +350,16 @@ public class AgentSettingsService {
                 item.put("type", "select");
                 item.put("description", "排队：当前任务结束后处理新消息；插话：进行中的新消息立即并入当前任务");
                 item.put("options", List.of(
-                        Map.of("value", MODE_QUEUE, "label", "排队"),
-                        Map.of("value", MODE_INTERRUPT, "label", "插话")));
+                        Map.of("value", MODE_INTERRUPT, "label", "插话"),
+                        Map.of("value", MODE_QUEUE, "label", "排队")));
                 item.put("value", messageHandlingMode());
                 item.put("defaultValue", defaultMessageHandlingMode);
-            }
-            case KEY_GROUP_PROMPT -> {
-                item.put("label", "群聊补充提示词");
-                item.put("type", "textarea");
-                item.put("description", "只在群聊里追加到人设后面（例如：群里还有一个姐姐机器人，不是每条消息都在跟你说话）");
-                item.put("maxLength", MAX_PROMPT_CHARS);
-                item.put("value", groupPrompt());
-                item.put("defaultValue", defaultGroupPrompt);
             }
             case KEY_ALLOWED_C2C_OPENIDS -> {
                 item.put("label", "私聊白名单（openid）");
                 item.put("type", "textarea");
                 item.put("description", "留空=谁都能私聊；填了之后只有名单里的 QQ openid 能私聊（逗号/换行分隔）");
-                item.put("maxLength", MAX_PROMPT_CHARS);
+                item.put("maxLength", MAX_OPENID_TEXT_CHARS);
                 item.put("value", text(KEY_ALLOWED_C2C_OPENIDS, defaultAllowedC2cOpenids));
                 item.put("defaultValue", defaultAllowedC2cOpenids);
             }
@@ -317,7 +367,7 @@ public class AgentSettingsService {
                 item.put("label", "群聊白名单（group_openid）");
                 item.put("type", "textarea");
                 item.put("description", "留空=任何群都能用；填了之后只有名单里的群会收到笨鱼的回复（逗号/换行分隔）");
-                item.put("maxLength", MAX_PROMPT_CHARS);
+                item.put("maxLength", MAX_OPENID_TEXT_CHARS);
                 item.put("value", text(KEY_ALLOWED_GROUP_OPENIDS, defaultAllowedGroupOpenids));
                 item.put("defaultValue", defaultAllowedGroupOpenids);
             }
@@ -342,13 +392,65 @@ public class AgentSettingsService {
                 item.put("value", streamingEnabled());
                 item.put("defaultValue", defaultStreamingEnabled);
             }
+            case KEY_SISTER_BOT_APP_ID -> {
+                item.put("label", "姐姐的机器人 AppID");
+                item.put("type", "text");
+                item.put("description", "群里回复里写「@姐姐」时会转成对她的提及（她用 requireMention=true 时需要这个）；留空=不启用");
+                item.put("maxLength", MAX_APP_ID_CHARS);
+                item.put("value", sisterBotAppId());
+                item.put("defaultValue", "");
+            }
+            case KEY_GROUP_REPLY_BOTS -> {
+                item.put("label", "允许接另一个机器人的话");
+                item.put("type", "boolean");
+                item.put("description", "开启后笨鱼偶尔会回姐姐的话；受下面冷却/连回次数/每日上限/机主活跃窗口约束，防止无限互刷");
+                item.put("value", groupReplyBots());
+                item.put("defaultValue", DEFAULT_GROUP_REPLY_BOTS);
+            }
+            case KEY_GROUP_BOT_COOLDOWN -> {
+                item.put("label", "两次回机器人最小间隔（秒）");
+                item.put("type", "number");
+                item.put("description", "0=不限制；默认 45 秒，避免你一句我一句秒回刷屏");
+                item.put("min", 0);
+                item.put("max", 600);
+                item.put("value", groupBotChatCooldownSeconds());
+                item.put("defaultValue", DEFAULT_GROUP_BOT_COOLDOWN);
+            }
+            case KEY_GROUP_BOT_MAX_CHAIN -> {
+                item.put("label", "机主说话后最多连续回机器人几次");
+                item.put("type", "number");
+                item.put("description", "防无限循环：机主最近一条消息之后，机器人之间最多来回这么多次；默认 2");
+                item.put("min", 1);
+                item.put("max", 10);
+                item.put("value", groupBotChatMaxChain());
+                item.put("defaultValue", DEFAULT_GROUP_BOT_MAX_CHAIN);
+            }
+            case KEY_GROUP_BOT_DAILY_LIMIT -> {
+                item.put("label", "每天最多回机器人几次");
+                item.put("type", "number");
+                item.put("description", "0=不限；默认 24，防止一整天没人在也烧额度");
+                item.put("min", 0);
+                item.put("max", 200);
+                item.put("value", groupBotChatDailyLimit());
+                item.put("defaultValue", DEFAULT_GROUP_BOT_DAILY_LIMIT);
+            }
+            case KEY_GROUP_BOT_HUMAN_WINDOW -> {
+                item.put("label", "机主活跃窗口（分钟）");
+                item.put("type", "number");
+                item.put("description", "机主最近这么多分钟在群里说过话才允许机器人互聊；超时自动停（0=不限）；默认 30");
+                item.put("min", 0);
+                item.put("max", 1440);
+                item.put("value", groupBotChatHumanWindowMinutes());
+                item.put("defaultValue", DEFAULT_GROUP_BOT_HUMAN_WINDOW);
+            }
             default -> {
-                item.put("label", "私聊补充提示词");
-                item.put("type", "textarea");
-                item.put("description", "只在私聊里追加到人设后面");
-                item.put("maxLength", MAX_PROMPT_CHARS);
-                item.put("value", directPrompt());
-                item.put("defaultValue", defaultDirectPrompt);
+                item.put("label", "没被点名时接话概率（%）");
+                item.put("type", "number");
+                item.put("description", "0=只在被 @/叫到时回；100=每次都接；默认 50（偶尔接话）");
+                item.put("min", 0);
+                item.put("max", 100);
+                item.put("value", groupBotChatChancePercent());
+                item.put("defaultValue", DEFAULT_GROUP_BOT_CHANCE);
             }
         }
         return item;
@@ -356,11 +458,23 @@ public class AgentSettingsService {
 
     private String normalizeForStorage(String key, Object value) {
         switch (key) {
-            case KEY_DIRECT_PROMPT, KEY_GROUP_PROMPT,
-                    KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS -> {
-                return clipPrompt(String.valueOf(value));
+            case KEY_PERSONA -> {
+                return clipText(String.valueOf(value), MAX_PERSONA_CHARS, "人设");
             }
-            case KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER,
+            case KEY_GROUP_PROMPT -> {
+                return clipText(String.valueOf(value), MAX_PROMPT_CHARS, "群聊补充提示词");
+            }
+            case KEY_ALLOWED_C2C_OPENIDS, KEY_ALLOWED_GROUP_OPENIDS -> {
+                return clipText(String.valueOf(value), MAX_OPENID_TEXT_CHARS, "白名单");
+            }
+            case KEY_SISTER_BOT_APP_ID -> {
+                String text = String.valueOf(value).strip();
+                if (text.length() > MAX_APP_ID_CHARS) {
+                    throw new IllegalArgumentException("AppID 太长了");
+                }
+                return text;
+            }
+            case KEY_GROUP_REQUIRE_MENTION, KEY_GROUP_AS_OWNER, KEY_GROUP_REPLY_BOTS,
                     KEY_TOOL_PROGRESS_ENABLED, KEY_REPLY_SPLIT_ENABLED, KEY_STREAMING_ENABLED -> {
                 if (value instanceof String text && text.isBlank()) {
                     return null;
@@ -372,6 +486,23 @@ public class AgentSettingsService {
                     return null;
                 }
                 return String.valueOf(clampHistoryLimit(parseInt(value)));
+            }
+            case KEY_GROUP_BOT_COOLDOWN, KEY_GROUP_BOT_MAX_CHAIN, KEY_GROUP_BOT_DAILY_LIMIT,
+                    KEY_GROUP_BOT_HUMAN_WINDOW, KEY_GROUP_BOT_CHANCE -> {
+                if (value instanceof String text && text.isBlank()) {
+                    return null;
+                }
+                int parsed = parseInt(value);
+                int min;
+                int max;
+                switch (key) {
+                    case KEY_GROUP_BOT_COOLDOWN -> { min = 0; max = 600; }
+                    case KEY_GROUP_BOT_MAX_CHAIN -> { min = 1; max = 10; }
+                    case KEY_GROUP_BOT_DAILY_LIMIT -> { min = 0; max = 200; }
+                    case KEY_GROUP_BOT_HUMAN_WINDOW -> { min = 0; max = 1440; }
+                    default -> { min = 0; max = 100; }
+                }
+                return String.valueOf(Math.max(min, Math.min(max, parsed)));
             }
             case KEY_MESSAGE_HANDLING_MODE -> {
                 if (value instanceof String text && text.isBlank()) {
@@ -387,10 +518,10 @@ public class AgentSettingsService {
         }
     }
 
-    private static String clipPrompt(String value) {
+    private static String clipText(String value, int max, String name) {
         String text = value == null ? "" : value.strip();
-        if (text.length() > MAX_PROMPT_CHARS) {
-            throw new IllegalArgumentException("补充提示词太长了（最多 " + MAX_PROMPT_CHARS + " 字）");
+        if (text.length() > max) {
+            throw new IllegalArgumentException(name + "太长了（最多 " + max + " 字）");
         }
         return text;
     }
@@ -452,6 +583,18 @@ public class AgentSettingsService {
             return parseBoolean(value);
         } catch (IllegalArgumentException exception) {
             return fallback;
+        }
+    }
+
+    private int intValue(String key, int fallback, int min, int max) {
+        String raw = overrides.get(key);
+        if (raw == null) {
+            return Math.max(min, Math.min(max, fallback));
+        }
+        try {
+            return Math.max(min, Math.min(max, Integer.parseInt(raw.trim())));
+        } catch (NumberFormatException exception) {
+            return Math.max(min, Math.min(max, fallback));
         }
     }
 

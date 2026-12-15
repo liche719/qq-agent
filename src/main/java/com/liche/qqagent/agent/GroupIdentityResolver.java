@@ -38,6 +38,12 @@ public class GroupIdentityResolver {
         this.borrowOwner = borrowOwner;
     }
 
+    /** 这个身份是不是机主本人（设置里的全局人设只对机主/群聊借用机主生效） */
+    public boolean isOwner(String userId) {
+        String owner = alertProperties == null ? null : alertProperties.getQqOpenid();
+        return owner != null && !owner.isBlank() && owner.trim().equals(userId);
+    }
+
     /** 会话 id → 本次对话该用的身份 id（人设 / 记忆 / 工具） */
     public String identityFor(String conversationId) {
         boolean enabled = agentSettingsService != null ? agentSettingsService.groupAsOwner() : borrowOwner;
