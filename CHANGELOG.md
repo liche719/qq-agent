@@ -73,7 +73,7 @@
 - **修 sayToUser 超时误判**（11:06）：QQ API 抖动时发一条消息耗时 15.5s，被 FAST 的 15s 超时误判「结果未确认」→ 模型又补发一遍；
   `sayToUser` 改 `EXTERNAL_ACTION`（60s 超时，外部网络动作），不再把慢网络当工具坏了。
 - 11:01/11:06 的 `RedisSystemException`/入站偏慢（3s）为瞬时抖动（Redis 容器无重启，之后正常；已有 fallback），未改代码。
-- 测试：全量 615 通过（2 skipped）；提交 `PENDING`
+- 测试：全量 615 通过（2 skipped）；提交 `caebaa3`
 
 ### 群聊 v7.1：上线后收尾修复（稳定运行）
 - **自己的群消息也进群历史**：`QqChannel.postMessage` 发出成功后记一条 `小汐` 的群历史（原来只记收到的消息）——
