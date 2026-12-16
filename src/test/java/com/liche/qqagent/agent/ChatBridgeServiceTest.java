@@ -51,6 +51,7 @@ class ChatBridgeServiceTest {
         GroupHistoryStore history = new GroupHistoryStore();
         history.record(GROUP, "m1", "yolo", "小汐在吗", false);
         history.record(GROUP, "m2", "知夏", "她好像在忙", true);
+        history.record(GROUP, "m3", "知夏", "[不回]", true);
         ChatBridgeService bridge = bridge(qq, settings, history, mock(ConversationMemoryService.class),
                 mock(ContextStore.class), alerts());
 
@@ -60,6 +61,7 @@ class ChatBridgeServiceTest {
         assertTrue(result.content().contains("群里最近 2 条"), result.content());
         assertTrue(result.content().contains("哥哥：小汐在吗"), result.content());
         assertTrue(result.content().contains("知夏：她好像在忙"), result.content());
+        assertFalse(result.content().contains("[不回]"), "旧的 [不回] 标记不该出现在记录里：" + result.content());
     }
 
     @Test

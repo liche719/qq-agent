@@ -241,6 +241,8 @@ public class QqChannel implements ChatChannel {
     private final ConcurrentMap<String, Long> groupTurnStartedAt = new ConcurrentHashMap<>();
     /** 群会话 → 本轮是不是由机器人消息触发（决定回姐姐时是否要遵守互聊最小间隔） */
     private final ConcurrentMap<String, Boolean> groupTurnFromBot = new ConcurrentHashMap<>();
+    /** 主动消息（自己开话题/桥接工具）不走"回合回复延迟"：别消费上一次静默回合留下的陈旧 turn 状态 */
+    private final ThreadLocal<Boolean> skipTurnDelay = new ThreadLocal<>();
     /** 群会话 → 最后一条群消息（含自己发出的/回声）时间：判断"群里安静了多久"（自己开话题用） */
     private final ConcurrentMap<String, Long> lastGroupEventAt = new ConcurrentHashMap<>();
     /** 群会话 → 上次发出群消息的时间（6s 最小发送间隔用） */
@@ -927,6 +929,13 @@ public class QqChannel implements ChatChannel {
         if (!card.isEmpty()) {
             log.info("[qq] ark card group={} msg={} type={} name={} fields={}", message.groupOpenid(),
                     message.messageId(), card.arkType(), card.arkName(), card.fieldNames());
+        }
+        // 2026-12-16：对方机器人（旧插件/异常情况）把「[不回]」当普通消息发出来时——
+        // 既不是真在说话，也不该进历史/触发小汐的 LLM/消耗额度；直接当没看见
+        if (message.bot() && com.liche.qqagent.agent.SilentReply.isSilent(content)) {
+            log.debug("[qq] ignore bot silent-marker msg group={} member={} content={}",
+                    message.groupOpenid(), message.memberOpenid(), content);
+            return;
         }
         if (groupHistoryStore != null && !content.isBlank()) {
             groupHistoryStore.record(conversationId, message.messageId(), speaker, content, message.bot());
@@ -1955,7 +1964,14 @@ public class QqChannel implements ChatChannel {
      */
     private boolean sendProactive(String userId, String text, boolean markdown) {
         markGroupActivity(userId);
-        return outbound().sendProactive(userId, text, markdown);
+        // 主动消息不是"某轮消息的回复"：不消费/不污染回合延迟状态（否则上一次选择不回留下的陈旧
+        // fromBot/开始时间会被这次发送吃掉，还会把 lastBotReplySentAt 记错 → 下一次回姐姐白等 45 秒）
+        skipTurnDelay.set(Boolean.TRUE);
+        try {
+            return outbound().sendProactive(userId, text, markdown);
+        } finally {
+            skipTurnDelay.remove();
+        }
     }
 
     private boolean proactiveQuotaAllows(String userId) {
@@ -2031,9 +2047,15 @@ public class QqChannel implements ChatChannel {
 
     // Sends a QQ message and optionally attaches the passive reply target.
     private String postMessage(String conversationId, String text, boolean markdown, String replyToMsgId) {
-        Long turnStartedAt = groupTurnStartedAt.remove(conversationId);
-        if (turnStartedAt != null) {
-            waitHumanLikeDelay(conversationId, turnStartedAt);
+        if (!Boolean.TRUE.equals(skipTurnDelay.get())) {
+            Long turnStartedAt = groupTurnStartedAt.remove(conversationId);
+            // 超过 2 分钟的 turn 状态一定是上一轮"选择不回"留下的陈旧值，不能拿来算这次的延迟
+            if (turnStartedAt != null) {
+                long age = System.currentTimeMillis() - turnStartedAt;
+                if (age >= 0 && age <= 120_000L) {
+                    waitHumanLikeDelay(conversationId, turnStartedAt);
+                }
+            }
         }
         if (QqMessages.isGroup(conversationId)) {
             // 所有群消息都从这里发出：等完延迟/间隔后再记"上次发送时间"（下一次发送据此排 6s/45s 间隔）

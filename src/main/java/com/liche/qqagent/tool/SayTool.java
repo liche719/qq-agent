@@ -20,9 +20,16 @@ import org.springframework.stereotype.Component;
 @Component
 public class SayTool implements AgentToolProvider {
 
+    /**
+     * 2026-12-16：sayToUser 要同步调 QQ 发消息接口（外部网络动作）——实测 QQ API 抖动时 15.5 秒才返回，
+     * 被 FAST 的 15 秒超时误判成"结果未确认"（消息其实已发出，模型又补发一遍）。
+     * 改成 EXTERNAL_ACTION（60 秒超时），别把慢网络当成工具坏了。
+     */
     @Tool(value = "干活途中先说一句（不中止任务）。**搜资料、读网页、看视频这类要干十几秒的多步活，开始前就先说一句短的**（如「行，我去查一下」），别先闷头调搜索；中途有阶段性结果可以补一句，一轮最多 2 次。一问一答、闲聊、查天气、记提醒这种快活**别用**。")
     /** 发出去的话撤不回来：失败重试会让用户看到两遍同一句（2026-10-28 补） */
     @com.liche.qqagent.tool.NonIdempotentTool
+    @com.liche.qqagent.tool.ToolExecutionPolicy(value = com.liche.qqagent.tool.ToolExecutionClass.EXTERNAL_ACTION,
+            hasSideEffect = true, retryable = false, allowParallel = false)
     public ToolBusinessResult sayToUser(
             @P("要说给他听的那句话，像平时聊天，别超过 60 字") String text) {
         String outcome = TurnProgress.emit(text);

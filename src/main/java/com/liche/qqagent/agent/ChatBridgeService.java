@@ -88,6 +88,9 @@ public class ChatBridgeService {
                 if (line == null || line.content() == null || line.content().isBlank()) {
                     continue;
                 }
+                if (SilentReply.isSilent(line.content())) {
+                    continue;
+                }
                 String who = line.bot() ? line.speaker() : "哥哥";
                 sb.append(who).append("：").append(clip(line.content())).append('\n');
             }
@@ -105,6 +108,9 @@ public class ChatBridgeService {
         int count = 0;
         for (ContextTurn turn : turns) {
             if (turn == null || turn.text() == null || turn.text().isBlank()) {
+                continue;
+            }
+            if (SilentReply.isSilent(turn.text())) {
                 continue;
             }
             String role = turn.role() == null ? "" : turn.role().toLowerCase();

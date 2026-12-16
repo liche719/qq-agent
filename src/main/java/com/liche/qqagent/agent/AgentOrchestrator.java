@@ -156,9 +156,14 @@ public class AgentOrchestrator {
         java.util.List<GroupHistoryStore.Line> lines = groupHistoryStore.recent(userId, historyLimit);
         java.util.List<GroupHistoryStore.Line> background = new java.util.ArrayList<>();
         for (GroupHistoryStore.Line line : lines) {
-            if (!currentIds.contains(line.messageId())) {
-                background.add(line);
+            if (currentIds.contains(line.messageId())) {
+                continue;
             }
+            // 历史里可能残留旧的机器人「[不回]」标记：别当背景垫给模型
+            if (SilentReply.isSilent(line.content())) {
+                continue;
+            }
+            background.add(line);
         }
         if (background.isEmpty()) {
             return content;
@@ -202,6 +207,9 @@ public class AgentOrchestrator {
                     if (turn == null || turn.text() == null || turn.text().isBlank()) {
                         continue;
                     }
+                    if (SilentReply.isSilent(turn.text())) {
+                        continue;
+                    }
                     String role = turn.role() == null ? "" : turn.role().toLowerCase();
                     String who = "assistant".equals(role) ? "小汐" : "user".equals(role) ? "哥哥" : null;
                     if (who == null) {
@@ -229,6 +237,9 @@ public class AgentOrchestrator {
             StringBuilder sb = new StringBuilder("【另一边：群里最近的对话（只作背景，不是这轮的新消息）】\n");
             for (GroupHistoryStore.Line line : groupLines) {
                 if (line == null || line.content() == null || line.content().isBlank()) {
+                    continue;
+                }
+                if (SilentReply.isSilent(line.content())) {
                     continue;
                 }
                 String who = line.bot() ? line.speaker() : "哥哥";

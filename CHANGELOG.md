@@ -57,6 +57,24 @@
 - 测试：`SilentReplyTest`、`ChatBridgeServiceTest`、群聊 `[不回]` 编排测试、Governor 重写；全量 617 通过（2 skipped）；提交 `1c83fad`；前端 build 通过。
 - 备注：回不回真的交给 LLM——两边都判断不该回时群里可能没人回（符合"不回复也行"）；起手句仍是代码模板。
 
+### 群聊 v7.2：日志排查修复（2026-12-16 午间）——[不回] 泄露根因、小汐 38s 延迟、异常处理、sayToUser 超时
+- **群里出现 `[不回]` 字样的根因（知夏侧）**：DSH 进程从 2026-12-15 19:18 起一直没重启——只有 `cordis.patch.yml` 被热更新
+  （新提示词生效 → 知夏按提示输出 `[不回]`），但**插件 JS 仍是旧版**（旧 `outbound.js` 不认识 `[不回]`，照原样发到群里）。
+  解决：**完全退出 DSH 再重开**（只关窗口/刷新不够）；重启后加载 v7.1 插件：`[不回]` 出站拦截、3~10s 延迟、无告状、新提示/名字命中。
+- **小汐侧兜底**：对方机器人（旧插件/异常）发来的 `[不回]` 直接忽略——不进群历史、不触发小汐 LLM、不扣额度；
+  `GroupHistoryStore`/群背景/跨边背景/桥接读取都过滤 `[不回]`（旧的残留也不垫给模型）。
+- **修小汐「回姐姐晚 ~40 秒」**（12:09 实测 38.4s）：上一轮"选择不回"留下的陈旧 `groupTurnStartedAt/groupTurnFromBot`
+  被下一次**主动消息**（自己开话题 / 桥接发送）消费，且误把 `lastBotReplySentAt` 记成主动发送时间 → 下一条回姐姐按 45s 间隔白等。
+  修：主动消息发送不消费回合延迟状态（`skipTurnDelay` ThreadLocal）；`postMessage` 只接受 ≤2 分钟的 turn 状态；
+  `lastBotReplySentAt` 只在真实回机器人时更新。
+- **修 12:38 `ERROR 未捕获异常` / Broken pipe 级联**：`GlobalExceptionHandler` 错误响应显式 `application/json`
+  （原来客户端 `Accept: text/html` 时 Map 无 converter → 处理异常时又抛 `HttpMessageNotWritableException`）；
+  客户端提前断开（`ClientAbortException`/Broken pipe/Connection reset）不再记 ERROR、不再回写响应（返回 499 空体/直接忽略）。
+- **修 sayToUser 超时误判**（11:06）：QQ API 抖动时发一条消息耗时 15.5s，被 FAST 的 15s 超时误判「结果未确认」→ 模型又补发一遍；
+  `sayToUser` 改 `EXTERNAL_ACTION`（60s 超时，外部网络动作），不再把慢网络当工具坏了。
+- 11:01/11:06 的 `RedisSystemException`/入站偏慢（3s）为瞬时抖动（Redis 容器无重启，之后正常；已有 fallback），未改代码。
+- 测试：全量 615 通过（2 skipped）；提交 `PENDING`
+
 ### 群聊 v7.1：上线后收尾修复（稳定运行）
 - **自己的群消息也进群历史**：`QqChannel.postMessage` 发出成功后记一条 `小汐` 的群历史（原来只记收到的消息）——
   私聊看群记录/私聊背景里不再缺"小汐在群里说过的话"；`withGroupBackground` 提示同步为「[机器人] 是小汐/知夏发的」。

@@ -205,7 +205,11 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
   - **私聊→群"告状"已删（v7 用户要求）**：`groupPrivateChimePercent`、`maybeGroupChimeFromPrivate`、插件 `planPrivateChime`/模板全部删干净；小汐/知夏提示词里的"冒泡/告状"同步去掉。
   - **出站清洗**：统一去掉模型偶尔写出的 `<qqbot-at-user .../>` / `<@...>` 与半截 `[不回]` 标记（QQ 不渲染会漏成文本）；小汐 `localizeGroupMentions`、知夏 `group-pacing.sanitizeOutboundText`；整条 `[不回]` 静默（`SilentReply` / `isSilentReply`）。
   - **群历史含自己**：`QqChannel.postMessage` 发出成功后把 `小汐` 的群消息也写进 `GroupHistoryStore`（`[机器人] 小汐`）；私聊看群记录/跨边背景才完整。
-  - **知夏侧节奏 = 本地插件补丁** `deploy/dsh-qqbot-patch/`（`groupPacing` 中间件；配置在 `cordis.patch.yml` 的 `im-qqbot.config.groupPacing`）。**改插件 JS 后要重启 DSH**；插件升级后重跑 `apply.py`。知夏 `requireMention=false`、`historyLimit=20`。
+  - **知夏侧节奏 = 本地插件补丁** `deploy/dsh-qqbot-patch/`（`groupPacing` 中间件；配置在 `cordis.patch.yml` 的 `im-qqbot.config.groupPacing`）。**改插件 JS 必须完全退出 DSH 再重开**（实测：只热更新 config 不换 JS 模块 → 新提示词 + 旧 outbound → 知夏会把 `[不回]` 原样发群里）；插件升级后重跑 `apply.py`。知夏 `requireMention=false`、`historyLimit=20`。
+  - **小汐对旧插件兜底**：机器人发来的 `[不回]` 直接忽略（不进群历史/不触发 LLM/不扣额度）；`GroupHistoryStore`/群背景/跨边背景/桥接读取都过滤 `[不回]`。
+  - **回合延迟状态**：`groupTurnStartedAt/groupTurnFromBot` 只给真正的回复用；主动消息（自己开话题/桥接）走 `skipTurnDelay` 不消费；`postMessage` 只接受 ≤2 分钟的 turn 状态；`lastBotReplySentAt` 只在真实回机器人时更新（防"静默回合陈旧状态 → 主动消息误记 → 下次回姐姐白等 45s"）。
+  - **sayToUser** 是外部网络动作 → `EXTERNAL_ACTION`（60s 超时；QQ API 抖动 15.5s 时不再被 FAST 15s 误判"未确认"）。
+  - **GlobalExceptionHandler**：错误响应显式 JSON；客户端断开（Broken pipe/ClientAbort）不记 ERROR、不二次异常。
   - **提示词位置**：小汐 = 设置项 `persona`（人设=私聊提示词）+ `groupPrompt`（群聊补充）；知夏 = `cordis.patch.yml` 的 `groupPrompt` / `directPrompt`。人设：知夏成熟稳重、偶尔不稳重、宠妹妹；小汐天真软糯、黏姐姐、嘴硬觉得自己不傻、对熟人有点小腹黑。
 - **温度**：笨鱼 `LLM_TEMPERATURE=1.0`（群聊/私聊对话档；结构化场景仍 0）；知夏 DSH 适配层不传 temperature（走接口默认≈1.0），分场景温度做不到，用提示词补偿（群聊活泼、私聊加工作模式）。
   - **设置页**（面板→设置）：人设与提示词 / 群聊行为（回复间隔、普通消息随机不回%、延迟 min/max、仅@、沿用主人设、历史条数、消息处理方式、自主额度 min/max）/ 机器人互聊（接机器人话、顺口叫姐姐%、回机器人冷却、在线窗口、未点名概率、私聊冒泡%）/ 回复体验 / 访问白名单 / 记忆周报。

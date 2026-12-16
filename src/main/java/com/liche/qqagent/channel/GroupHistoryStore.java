@@ -34,6 +34,10 @@ public class GroupHistoryStore {
         if (conversationId == null || conversationId.isBlank() || content == null || content.isBlank()) {
             return;
         }
+        // 机器人发来的「[不回]」是"这轮不说话"的标记，不该进群历史（也不该垫给另一边当背景）
+        if (bot && com.liche.qqagent.agent.SilentReply.isSilent(content)) {
+            return;
+        }
         Deque<Line> deque = groups.computeIfAbsent(conversationId, key -> new ArrayDeque<>());
         long now = System.currentTimeMillis();
         synchronized (deque) {
