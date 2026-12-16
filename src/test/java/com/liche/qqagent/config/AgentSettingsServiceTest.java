@@ -21,7 +21,7 @@ class AgentSettingsServiceTest {
 
     private static AgentSettingsService service(AgentSettingRepository repository) {
         return new AgentSettingsService(repository, "Asia/Shanghai",
-                true, true, 10, "interrupt", "", "", "", false, true, true);
+                true, true, 10, "interrupt", "", "", "", "", false, true, true);
     }
 
     private static AgentSetting row(String key, String value) {
@@ -129,7 +129,7 @@ class AgentSettingsServiceTest {
         when(repository.findAll()).thenReturn(List.of());
         when(repository.save(any(AgentSetting.class))).thenAnswer(invocation -> invocation.getArgument(0));
         AgentSettingsService settings = new AgentSettingsService(repository, "Asia/Shanghai",
-                true, true, 10, "interrupt", "默认群聊提示词", "", "", false, true, true);
+                true, true, 10, "interrupt", "默认群聊提示词", "默认人设", "", "", false, true, true);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("groupPrompt", "改过");
@@ -278,5 +278,20 @@ class AgentSettingsServiceTest {
         assertEquals("主人", settings.ownerTitle());
         settings.update(Map.of("ownerTitle", ""));
         assertEquals("哥哥", settings.ownerTitle(), "清空后回落默认「哥哥」");
+    }
+
+    @Test
+    void promptDefaultsComeFromConfigWhenNoOverrides() {
+        AgentSettingRepository repository = mock(AgentSettingRepository.class);
+        when(repository.findAll()).thenReturn(List.of());
+        when(repository.save(any(AgentSetting.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        AgentSettingsService settings = new AgentSettingsService(repository, "Asia/Shanghai",
+                true, true, 10, "interrupt", "默认群聊提示词", "默认人设", "", "", false, true, true);
+
+        assertEquals("默认人设", settings.persona(), "没覆盖时人设默认=配置里的当前提示词（恢复默认不会丢）");
+        assertEquals("默认群聊提示词", settings.groupPrompt(), "没覆盖时群聊补充默认=配置里的当前提示词");
+
+        settings.update(Map.of("persona", "自定义人设"));
+        assertEquals("自定义人设", settings.persona());
     }
 }

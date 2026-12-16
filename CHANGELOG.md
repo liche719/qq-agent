@@ -57,6 +57,18 @@
 - 测试：`SilentReplyTest`、`ChatBridgeServiceTest`、群聊 `[不回]` 编排测试、Governor 重写；全量 617 通过（2 skipped）；提交 `1c83fad`；前端 build 通过。
 - 备注：回不回真的交给 LLM——两边都判断不该回时群里可能没人回（符合"不回复也行"）；起手句仍是代码模板。
 
+### 设置面板 v7.4：去掉所有「恢复默认」按钮 + 提示词改为默认提示词 + 修改二次确认（2026-12-16 14:1x）
+- **事故**：用户在前端误点「恢复默认」，`persona`/`ownerTitle` 覆盖行被删 → 面板人设变空（运行时会回落到档案/默认，`groupPrompt` 未丢）；
+  已立刻把 `ownerTitle=哥哥`、`persona`(513 字)、`groupPrompt`(809 字) 重新写回生产并核对 DB。
+- **去掉「恢复默认」**：设置页的「恢复默认」（单字段）与「恢复本组默认」（整组）按钮、相关函数/样式/文案全删；
+  后端 `null=删除覆盖` 的接口语义保留（面板不再暴露）；其他面板本就没有该按钮（B站退出、任务重试、QQ 重连/清理、定时任务删除原本就有确认）。
+- **现在的提示词 = 默认提示词**：`application.yml` 的 `qq.persona` / `qq.group-prompt` 默认值改为当前知汐人设(513 字)与群聊补充(809 字)；
+  `AgentSettingsService` 新增 `defaultPersona`（`persona()`/面板 defaultValue 用它）；`docker-compose.remote.yml` 不再传空 `QQ_GROUP_PROMPT`
+  （原来容器里空值会盖掉 yml 默认）。以后就算覆盖被删/恢复默认，提示词也不会丢；面板里显示的默认值就是当前提示词。
+- **修改二次确认（防误触）**：设置页「保存修改」先弹确认框，列出本次要改的字段（含提示词/称呼会单独标出）；
+  模型页思考强度 +/-、定时任务 创建/暂停恢复/立即执行 也加确认（删除/退出登录/重试/QQ 重连清理原本已有确认）。
+- 测试：全量 618 通过（2 skipped）；前端 build 通过；提交 `PENDING`
+
 ### 群聊 v7.3：重启后仍有 [不回] / 小汐仍偶发 38s 延迟——真正根因与修复（2026-12-16 13:4x）
 - **`[不回]` 重启后仍出现的真正原因（第二层）**：DSH 群聊回复走 `OutboundBuffer.flush()`（`agent/assistant-stream` 流式帧
   → buffer；群聊不流式但 buffer 仍被创建），`flush()` 降级时**直接 `bot.sendMarkdown`**，绕过我们补丁的

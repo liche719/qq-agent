@@ -119,6 +119,12 @@ async function loadEfforts() {
 function stepEffort(row, delta) {
   const next = positionOf(row.effective) + delta
   if (next < 0 || next >= EFFORT_STEPS.length) return
+  // 2026-12-16：改思考强度前二次确认，防止误触（点一下就写库、下一次调用就生效）
+  const target = EFFORT_STEPS[next]
+  const ok = window.confirm('确认把「' + zh('scenario', row.scenario) + '」的思考强度设为「'
+    + effortText(target) + '」？\n当前：' + effortText(row.effective) + ' → 新：' + effortText(target)
+    + '\n\n保存后下一次模型调用立即生效。')
+  if (!ok) return
   saveEffort(row, String(next))
 }
 

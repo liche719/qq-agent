@@ -6,7 +6,7 @@
  * 字段按 key 渲染、按分组卡片展示；后端没给的 key 自动跳过，旧版用 directPrompt 表示
  * 「私聊提示词」时自动当作 persona 兜底，保证新旧后端都能用、不崩。
  *
- * 保存只提交改动过的字段；文本项传 "" 表示清空，传 null 表示恢复默认。
+ * 保存只提交改动过的字段；文本项传 "" 表示清空。面板不提供「恢复默认」按钮（2026-12-16 用户要求：防止误触清掉提示词）。
  * 记忆周报：生成只预览不发送；应用建议需要二次确认。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -358,8 +358,6 @@ const loading = ref(true)
 const hasLoaded = ref(false)
 const loadError = ref('')
 const saving = ref(false)
-/** 正在恢复默认的字段 key；'group:<groupKey>' 表示整组恢复 */
-const restoring = ref('')
 const feedback = ref(null)
 let feedbackTimer = null
 
@@ -604,18 +602,17 @@ function isDirty(field) {
 
 const dirtyFields = computed(() => allFields.value.filter(field => isDirty(field)))
 const dirtyCount = computed(() => dirtyFields.value.length)
-const busy = computed(() => saving.value || restoring.value !== '')
+const busy = computed(() => saving.value)
 
 const saveStateText = computed(() => {
   if (saving.value) return '正在保存…'
-  if (restoring.value) return '正在恢复默认…'
   if (!hasLoaded.value) return loading.value ? '正在读取…' : ''
   if (dirtyCount.value) return '有 ' + dirtyCount.value + ' 项未保存'
   return '已是最新'
 })
 
 const saveStateTone = computed(() => {
-  if (saving.value || restoring.value) return 'busy'
+  if (saving.value) return 'busy'
   if (!hasLoaded.value) return 'muted'
   return dirtyCount.value ? 'dirty' : 'clean'
 })
@@ -815,6 +812,15 @@ async function saveAll() {
     focusField(invalidKeys[0])
     return
   }
+  // 2026-12-16：保存前二次确认（防止误触改坏提示词/配置）；列出本次会改的项，提示词/称呼单独标出
+  const labels = targets.map(field => field.label)
+  const promptChanged = targets.some(field => ['persona', 'groupPrompt', 'ownerTitle'].includes(field.backendKey))
+  const confirmLines = ['确认保存以下 ' + targets.length + ' 项修改？', '']
+  for (const label of labels.slice(0, 10)) confirmLines.push('· ' + label)
+  if (labels.length > 10) confirmLines.push('· …等共 ' + labels.length + ' 项')
+  if (promptChanged) confirmLines.push('', '包含提示词 / 称呼修改（保存后立即生效）')
+  confirmLines.push('', '保存后立即生效，确定继续？')
+  if (!window.confirm(confirmLines.join('\n'))) return
   const body = buildPayload(targets)
   const keys = Object.keys(body)
   saving.value = true
@@ -830,59 +836,6 @@ async function saveAll() {
     setFeedback('bad', saveErrorText(error))
   } finally {
     saving.value = false
-  }
-}
-
-/** 单个字段恢复默认：提交 { key: null } */
-async function restoreField(field) {
-  if (busy.value) return
-  const key = field.backendKey
-  restoring.value = key
-  clearFeedback()
-  try {
-    const result = await api('/settings', { method: 'POST', body: { [key]: null } })
-    if (result && result.accepted === false) {
-      setFeedback('bad', result.message || '恢复默认失败')
-      return
-    }
-    adoptWriteResult(result, [key], { [key]: null })
-    setFeedback('ok', '已恢复默认：' + field.label)
-  } catch (error) {
-    setFeedback('bad', '恢复默认失败：' + (error?.message || '未知错误') + '。当前内容已保留，可稍后重试。')
-  } finally {
-    restoring.value = ''
-  }
-}
-
-/** 本组里「已覆盖」或「有未保存修改」的字段（整组恢复时一并重置） */
-function groupRestoreKeys(group) {
-  return group.fields.filter(field => field.overridden || isDirty(field)).map(field => field.backendKey)
-}
-
-async function restoreGroup(group) {
-  if (busy.value) return
-  const keys = groupRestoreKeys(group)
-  if (!keys.length) return
-  if (group.fields.some(field => isDirty(field))) {
-    const confirmed = window.confirm('恢复本组默认会丢弃本组还没保存的修改，并清空本组已覆盖的设置，确定继续？')
-    if (!confirmed) return
-  }
-  restoring.value = 'group:' + group.key
-  clearFeedback()
-  const body = {}
-  for (const key of keys) body[key] = null
-  try {
-    const result = await api('/settings', { method: 'POST', body })
-    if (result && result.accepted === false) {
-      setFeedback('bad', result.message || '恢复本组默认失败')
-      return
-    }
-    adoptWriteResult(result, keys, body)
-    setFeedback('ok', '已恢复本组默认：' + group.title + '（' + keys.length + ' 项）')
-  } catch (error) {
-    setFeedback('bad', '恢复本组默认失败：' + (error?.message || '未知错误') + '。当前内容已保留，可稍后重试。')
-  } finally {
-    restoring.value = ''
   }
 }
 
@@ -1202,7 +1155,7 @@ onBeforeUnmount(() => {
           type="button"
           class="btn btn-primary save-btn"
           :disabled="saveDisabled"
-          :title="saveDisabled ? (dirtyCount ? '正在保存或恢复默认，请稍候' : '没有未保存的修改') : '保存所有修改'"
+          :title="saveDisabled ? (dirtyCount ? '正在保存，请稍候' : '没有未保存的修改') : '保存所有修改'"
           @click="saveAll"
         >
           <span v-if="saving" class="spinner" aria-hidden="true"></span>
@@ -1211,7 +1164,7 @@ onBeforeUnmount(() => {
       </div>
       <p class="settings-lead">
         人设、群聊行为、回复体验与访问白名单都在这里；改完点「保存修改」立即生效，不用重启。
-        带「已覆盖为自定义」的项可以单独恢复默认。
+        带「已覆盖为自定义」的项表示当前值覆盖了默认；默认提示词就是当前知汐的人设与群聊补充，删掉覆盖也不会丢。
       </p>
     </header>
 
@@ -1273,13 +1226,6 @@ onBeforeUnmount(() => {
                   <p class="group-hint">{{ group.hint }}</p>
                 </div>
               </div>
-              <button
-                v-if="groupRestoreKeys(group).length"
-                type="button"
-                class="restore-group-btn"
-                :disabled="busy"
-                @click="restoreGroup(group)"
-              >{{ restoring === 'group:' + group.key ? '正在恢复…' : '恢复本组默认' }}</button>
             </div>
 
             <div v-if="!group.fields.length" class="group-placeholder">
@@ -1318,13 +1264,6 @@ onBeforeUnmount(() => {
                       <div v-if="field.overridden || isDirty(field)" class="badge-row">
                         <span v-if="field.overridden" class="tag custom">已覆盖为自定义</span>
                         <span v-if="isDirty(field)" class="tag dirty">未保存</span>
-                        <button
-                          v-if="field.overridden"
-                          type="button"
-                          class="restore-btn"
-                          :disabled="busy"
-                          @click="restoreField(field)"
-                        >{{ restoring === field.backendKey ? '恢复中…' : '恢复默认' }}</button>
                       </div>
                     </div>
                     <div v-if="field.type === 'boolean'" class="switch-wrap">
@@ -1782,13 +1721,6 @@ onBeforeUnmount(() => {
 .group-heading { min-width: 0; }
 .group-heading h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: .2px; line-height: 1.4; color: var(--ink); }
 .group-hint { margin: 4px 0 0; max-width: 780px; font-size: 12.5px; line-height: 1.65; color: var(--muted); }
-.restore-group-btn {
-  flex: 0 0 auto; height: 32px; padding: 0 12px; white-space: nowrap;
-  border-radius: 9px; border: 1px solid var(--line-strong);
-  background: var(--btn-bg); color: var(--ink-2); font-size: 12.5px;
-  transition: color .18s, border-color .18s, background .18s;
-}
-.restore-group-btn:hover:not(:disabled) { color: var(--ink); border-color: var(--accent-line); background: var(--btn-hover); }
 .group-placeholder {
   padding: 16px 15px; text-align: center;
   border: 1px dashed var(--line-strong); border-radius: var(--r-md);
@@ -1856,14 +1788,6 @@ onBeforeUnmount(() => {
   background: var(--warn-soft);
   color: var(--warn-ink);
 }
-.restore-btn {
-  display: inline-flex; align-items: center; height: 28px; padding: 0 10px;
-  border-radius: 8px; border: 1px solid var(--line-strong);
-  background: var(--btn-bg); color: var(--ink-2);
-  font-size: 12px; line-height: 1; white-space: nowrap;
-  transition: color .18s, border-color .18s, background .18s;
-}
-.restore-btn:hover:not(:disabled) { color: var(--ink); border-color: var(--accent-line); background: var(--btn-hover); }
 
 /* 开关 */
 .switch-wrap { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; padding-top: 1px; }
@@ -2069,8 +1993,6 @@ onBeforeUnmount(() => {
   .prompt-input, .text-input, .num-input, .tile-select { font-size: 16px; }
   .weekly-actions .btn { flex: 1 1 auto; }
   .weekly-refresh { margin-left: 0; }
-  .restore-btn { height: 30px; padding: 0 11px; }
-  .restore-group-btn { height: 34px; }
   .jump-chip { height: 32px; }
 }
 

@@ -206,6 +206,8 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
   - **出站清洗**：统一去掉模型偶尔写出的 `<qqbot-at-user .../>` / `<@...>` 与半截 `[不回]` 标记（QQ 不渲染会漏成文本）；小汐 `localizeGroupMentions`、知夏 `group-pacing.sanitizeOutboundText`；整条 `[不回]` 静默（`SilentReply` / `isSilentReply`）。
   - **群历史含自己**：`QqChannel.postMessage` 发出成功后把 `小汐` 的群消息也写进 `GroupHistoryStore`（`[机器人] 小汐`）；私聊看群记录/跨边背景才完整。
   - **知夏侧节奏 = 本地插件补丁** `deploy/dsh-qqbot-patch/`（`groupPacing` 中间件；配置在 `cordis.patch.yml` 的 `im-qqbot.config.groupPacing`）。**改插件 JS 必须完全退出 DSH 再重开**（只热更新 config 不换 JS 模块）；插件升级后重跑 `apply.py`。知夏 `requireMention=false`、`historyLimit=20`。
+  - **设置面板（v7.4）**：**没有「恢复默认」按钮**（用户要求：防误触；单字段/整组都删了）；保存前有二次确认（列出改动项）；模型页思考强度、定时任务 创建/暂停恢复/立即执行 也有确认。
+    提示词默认值 = 当前知汐人设/群聊补充（`application.yml` 的 `qq.persona` / `qq.group-prompt`；`AgentSettingsService#defaultPersona`）；`docker-compose.remote.yml` 不传空 `QQ_GROUP_PROMPT`（会盖掉默认）。覆盖行被删也不会丢提示词。
   - **群聊回复不走 stream buffer（v7.3 关键）**：DSH 的 `OutboundBuffer.flush()` 会直接 `bot.sendMarkdown`，绕过 `send()` 里的延迟/`[不回]`/清洗；
     `outbound.js appendChunk()` 已对 `scope==='group'` 直接 return，群聊统一走 `onMessage → send()`。**若又出现 `[不回]`/无延迟，先查这一处是否被插件升级覆盖**（重跑 apply.py + 重启 DSH）。
   - **回合计时按 msgId（v7.3）**：`QqChannel.groupTurnTimings: msgId → TurnTiming(startedAt, fromBot)`；`postMessage` 用 `replyToMsgId` 精确取、用完即删；

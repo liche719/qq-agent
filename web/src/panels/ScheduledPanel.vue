@@ -79,6 +79,9 @@ function create() {
     message.value = '先写清楚到点要做什么'
     return
   }
+  // 2026-12-16：修改类操作二次确认，防止误触
+  if (!window.confirm('确认创建定时任务「' + (form.value.title.trim() || '（未填标题）') + '」？\n时间：'
+    + form.value.cron.trim() + '\n指令：' + form.value.instruction.trim())) return
   run('create', '/scheduled', {
     method: 'POST',
     body: { title: form.value.title.trim(), instruction: form.value.instruction.trim(), cron: form.value.cron.trim() }
@@ -88,10 +91,13 @@ function create() {
 }
 
 function toggle(row) {
+  const action = row.enabled ? '暂停' : '恢复'
+  if (!window.confirm('确认' + action + '定时任务「' + row.title + '」？')) return
   run('toggle-' + row.id, '/scheduled/' + row.id + '/toggle', { method: 'POST', body: { enabled: !row.enabled } })
 }
 
 function runNow(row) {
+  if (!window.confirm('确认立即执行定时任务「' + row.title + '」？\n（结果会发到 QQ）')) return
   run('run-' + row.id, '/scheduled/' + row.id + '/run', { method: 'POST' }, '已让它在后台执行，结果会发到 QQ')
 }
 

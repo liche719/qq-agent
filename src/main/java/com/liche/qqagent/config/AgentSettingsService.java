@@ -105,6 +105,7 @@ public class AgentSettingsService {
     private final int defaultGroupHistoryLimit;
     private final String defaultMessageHandlingMode;
     private final String defaultGroupPrompt;
+    private final String defaultPersona;
     private final String defaultAllowedC2cOpenids;
     private final String defaultAllowedGroupOpenids;
     private final boolean defaultToolProgressEnabled;
@@ -121,6 +122,7 @@ public class AgentSettingsService {
                                 @Value("${qq.group-history-limit:10}") int defaultGroupHistoryLimit,
                                 @Value("${qq.message-handling-mode:interrupt}") String defaultMessageHandlingMode,
                                 @Value("${qq.group-prompt:}") String defaultGroupPrompt,
+                                @Value("${qq.persona:}") String defaultPersona,
                                 @Value("${qq.allowed-c2c-openids:}") String defaultAllowedC2cOpenids,
                                 @Value("${qq.allowed-group-openids:}") String defaultAllowedGroupOpenids,
                                 @Value("${agent.tool-progress-enabled:false}") boolean defaultToolProgressEnabled,
@@ -133,6 +135,7 @@ public class AgentSettingsService {
         this.defaultGroupHistoryLimit = clampHistoryLimit(defaultGroupHistoryLimit);
         this.defaultMessageHandlingMode = normalizeMode(defaultMessageHandlingMode, MODE_INTERRUPT);
         this.defaultGroupPrompt = defaultGroupPrompt == null ? "" : defaultGroupPrompt;
+        this.defaultPersona = defaultPersona == null ? "" : defaultPersona;
         this.defaultAllowedC2cOpenids = defaultAllowedC2cOpenids == null ? "" : defaultAllowedC2cOpenids;
         this.defaultAllowedGroupOpenids = defaultAllowedGroupOpenids == null ? "" : defaultAllowedGroupOpenids;
         this.defaultToolProgressEnabled = defaultToolProgressEnabled;
@@ -159,9 +162,9 @@ public class AgentSettingsService {
         return value == null || value.isBlank() ? DEFAULT_OWNER_TITLE : value;
     }
 
-    /** 人设 / 私聊提示词（空 = 用用户档案里原来的 persona） */
+    /** 人设 / 私聊提示词；没覆盖时用默认（= 当前知汐人设；默认空时再回落到用户档案 persona） */
     public String persona() {
-        return text(KEY_PERSONA, "");
+        return text(KEY_PERSONA, defaultPersona);
     }
 
     public String groupPrompt() {
@@ -384,15 +387,15 @@ public class AgentSettingsService {
             case KEY_PERSONA -> {
                 item.put("label", "人设 / 私聊提示词");
                 item.put("type", "textarea");
-                item.put("description", "小汐的性格与说话方式；私聊直接用它，群聊会再叠加群聊补充提示词");
+                item.put("description", "小汐的性格与说话方式；私聊直接用它，群聊会再叠加群聊补充提示词。默认=当前知汐人设（删掉覆盖也不会丢）");
                 item.put("maxLength", MAX_PERSONA_CHARS);
                 item.put("value", persona());
-                item.put("defaultValue", "");
+                item.put("defaultValue", defaultPersona);
             }
             case KEY_GROUP_PROMPT -> {
                 item.put("label", "群聊补充提示词");
                 item.put("type", "textarea");
-                item.put("description", "只在群聊里追加到人设后面（例如：姐姐是谁、什么时候该安静、想跟姐姐说话就写 @姐姐）");
+                item.put("description", "只在群聊里追加到人设后面（例如：姐姐是谁、什么时候该安静/不回、被提到名字怎么冒泡、两边互通）。默认=当前群聊补充（删掉覆盖也不会丢）");
                 item.put("maxLength", MAX_PROMPT_CHARS);
                 item.put("value", groupPrompt());
                 item.put("defaultValue", defaultGroupPrompt);
