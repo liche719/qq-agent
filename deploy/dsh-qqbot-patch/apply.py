@@ -135,6 +135,21 @@ def main():
             raise SystemExit('outbound.js 导入锚点没找到，未修改。')
         text = text.replace(anchor, anchor + 'import { waitForReplyDelay, sanitizeOutboundText, isSilentReply } from "../gateway/group-pacing.js"; // LOCAL-PATCH: group-pacing\n', 1)
 
+        anchor_buffer = """    appendChunk(sessionId, plan, text) {
+        let buffer = this.buffers.get(sessionId);
+"""
+        if anchor_buffer not in text:
+            raise SystemExit('outbound.js appendChunk 锚点没找到，未修改。')
+        text = text.replace(anchor_buffer, """    appendChunk(sessionId, plan, text) {
+        // LOCAL-PATCH: group-pacing —— 群聊绝不走 stream buffer：buffer.flush() 会直接 bot.sendMarkdown，
+        // 绕过 waitForReplyDelay / isSilentReply / sanitizeOutboundText（群聊回复实测走的是这条路）。
+        // 群聊统一走 onMessage → this.send()，补丁才生效。
+        if (plan?.target?.scope === 'group') {
+            return;
+        }
+        let buffer = this.buffers.get(sessionId);
+""", 1)
+
         anchor2 = """    async send(target, text, tag) {
         const chunks = chunkMarkdownText(text, this.config.textChunkLimit);
 """

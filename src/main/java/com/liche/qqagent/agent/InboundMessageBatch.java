@@ -169,6 +169,23 @@ public record InboundMessageBatch(List<InboundMessage> messages, String replyToM
     }
 
     private static InboundMessage selectReplyAnchor(List<InboundMessage> messages) {
+        // 2026-12-16：QQ 群混合批次（人 + 机器人）优先锚在人发的最后一条上——
+        // 回复目标应是人的消息；也避免 replyToMsgId 指到机器人消息、把"人在说话"误判成"回机器人"（白等 45s 互聊间隔）
+        boolean hasBotHint = false;
+        for (InboundMessage message : messages) {
+            if (isFromBotHint(message)) {
+                hasBotHint = true;
+                break;
+            }
+        }
+        if (hasBotHint) {
+            for (int index = messages.size() - 1; index >= 0; index--) {
+                InboundMessage message = messages.get(index);
+                if (!isFromBotHint(message)) {
+                    return message;
+                }
+            }
+        }
         for (int index = messages.size() - 1; index >= 0; index--) {
             InboundMessage message = messages.get(index);
             if (message.content() != null && !message.content().isBlank()) {
@@ -176,6 +193,11 @@ public record InboundMessageBatch(List<InboundMessage> messages, String replyToM
             }
         }
         return messages.getLast();
+    }
+
+    private static boolean isFromBotHint(InboundMessage message) {
+        String hint = message.groupHint();
+        return hint != null && hint.contains("fromBot");
     }
 
     private static String normalizedContent(InboundMessage message) {

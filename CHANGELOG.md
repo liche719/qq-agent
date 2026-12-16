@@ -57,6 +57,24 @@
 - 测试：`SilentReplyTest`、`ChatBridgeServiceTest`、群聊 `[不回]` 编排测试、Governor 重写；全量 617 通过（2 skipped）；提交 `1c83fad`；前端 build 通过。
 - 备注：回不回真的交给 LLM——两边都判断不该回时群里可能没人回（符合"不回复也行"）；起手句仍是代码模板。
 
+### 群聊 v7.3：重启后仍有 [不回] / 小汐仍偶发 38s 延迟——真正根因与修复（2026-12-16 13:4x）
+- **`[不回]` 重启后仍出现的真正原因（第二层）**：DSH 群聊回复走 `OutboundBuffer.flush()`（`agent/assistant-stream` 流式帧
+  → buffer；群聊不流式但 buffer 仍被创建），`flush()` 降级时**直接 `bot.sendMarkdown`**，绕过我们补丁的
+  `OutboundRouter.send()` → `waitForReplyDelay` / `isSilentReply` / `sanitizeOutboundText` 全部没生效（所以知夏既没有 3~10s 延迟，
+  `[不回]` 也原样发到群里）。同时 v7.2 让小汐在 debug 级别忽略 `[不回]`，日志/DB 里看不到 → 误以为"没收到"。
+  修：`transport/outbound.js` 的 `appendChunk()` 对 `scope === 'group'` 直接 return（**群聊绝不走 stream buffer**），
+  群聊回复统一走 `onMessage → this.send()`；已装到本机插件 + 同步 `apply.py`。**需再重启一次 DSH 生效**。
+- **小汐回姐姐仍偶发 38s 的真正原因（第二层）**：`groupTurnStartedAt/groupTurnFromBot` 按会话共享，会被"后到的消息/静默回合"覆盖或留陈旧；
+  且混合批次（人 + 知夏）的回复锚点 `selectReplyAnchor` 选到最后一条（常是知夏的机器人消息）→ 被误判成"回机器人"，
+  套上 `lastBotReplySentAt + 45s` 互聊间隔（13:35:22 27.9s、13:36:07 38.3s 两处日志）。
+  修：① 改按 **msgId** 存 `TurnTiming(startedAt, fromBot)`，回复时用 `replyToMsgId` 精确取、用完即删、>5 分钟/超 200 条清理——
+  不再被新消息覆盖/留陈旧；② `InboundMessageBatch.selectReplyAnchor`：QQ 群混合批次优先锚在**人发的最后一条**（回复目标也对）；
+  ③ `lastBotReplySentAt` 只在真正回机器人时更新；④ 主动消息（开话题/桥接）没有 replyToMsgId → 天然不走回合延迟。
+- 小汐忽略机器人 `[不回]` 的日志升为 INFO（`ignore bot silent-marker msg`）；修复生效后应不再出现，出现即能立刻定位来源。
+- 其余日志检查：13:00 后 0 ERROR；13:34:29 入站偏慢 2.9s（idempotency 1.47s + getUser 0.78s + touch 0.63s，Redis 瞬时抖动，之后正常）；
+  WS 无断连；无告状。
+- 测试：全量 617 通过（2 skipped）；提交 `PENDING`
+
 ### 群聊 v7.2：日志排查修复（2026-12-16 午间）——[不回] 泄露根因、小汐 38s 延迟、异常处理、sayToUser 超时
 - **群里出现 `[不回]` 字样的根因（知夏侧）**：DSH 进程从 2026-12-15 19:18 起一直没重启——只有 `cordis.patch.yml` 被热更新
   （新提示词生效 → 知夏按提示输出 `[不回]`），但**插件 JS 仍是旧版**（旧 `outbound.js` 不认识 `[不回]`，照原样发到群里）。

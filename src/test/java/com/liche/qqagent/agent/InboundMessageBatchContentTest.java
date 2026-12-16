@@ -52,6 +52,24 @@ class InboundMessageBatchContentTest {
     }
 
     @Test
+    void mixedGroupBatchAnchorsOnTheHumanMessage() {
+        InboundMessage human = msg("h1", "我要去打天理了").withGroupHint("");
+        InboundMessage bot = msg("b2", "去吧，把天理揍一顿").withGroupHint("fromBot,name");
+        InboundMessageBatch batch = new InboundMessageBatch(List.of(human, bot), null);
+
+        assertEquals("h1", batch.replyToMsgId(), "人+机器人混批：回复锚点应在人的消息上（别套 45s 互聊间隔、也别回到机器人消息上）");
+    }
+
+    @Test
+    void allBotGroupBatchAnchorsOnLastBotMessage() {
+        InboundMessage bot1 = msg("b1", "姐姐你看").withGroupHint("fromBot,name");
+        InboundMessage bot2 = msg("b2", "今天好累").withGroupHint("fromBot");
+        InboundMessageBatch batch = new InboundMessageBatch(List.of(bot1, bot2), null);
+
+        assertEquals("b2", batch.replyToMsgId(), "全是机器人消息时仍锚在最后一条");
+    }
+
+    @Test
     void replyAnchorPrefersTheRequestedMessage() {
         InboundMessageBatch batch = new InboundMessageBatch(
                 List.of(msg("m1", "a"), msg("m2", "b")), "m1");

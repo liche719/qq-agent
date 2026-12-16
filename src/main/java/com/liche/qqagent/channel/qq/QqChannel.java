@@ -237,12 +237,16 @@ public class QqChannel implements ChatChannel {
     private final ConcurrentMap<String, String> selfMemberOpenids = new ConcurrentHashMap<>();
     /** 群会话 → 已知人类成员的 member_openid（@ 排除法用：不是姐姐、不是人类，才是笨鱼） */
     private final ConcurrentMap<String, java.util.Set<String>> humanMemberOpenids = new ConcurrentHashMap<>();
-    /** 群会话 → 本轮触发消息到达时间：用于"随机 3~10 秒内回复"的真人感延迟（只对第一条发出的消息生效） */
-    private final ConcurrentMap<String, Long> groupTurnStartedAt = new ConcurrentHashMap<>();
-    /** 群会话 → 本轮是不是由机器人消息触发（决定回姐姐时是否要遵守互聊最小间隔） */
-    private final ConcurrentMap<String, Boolean> groupTurnFromBot = new ConcurrentHashMap<>();
-    /** 主动消息（自己开话题/桥接工具）不走"回合回复延迟"：别消费上一次静默回合留下的陈旧 turn 状态 */
-    private final ThreadLocal<Boolean> skipTurnDelay = new ThreadLocal<>();
+    /**
+     * 触发消息 msgId → 回合计时（到达时间 + 是不是机器人消息触发的）。
+     *
+     * <p>2026-12-16：原来按会话存一份，后到的消息（尤其"选择不回"的机器人消息）会把上一轮的值覆盖/留下陈旧状态，
+     * 导致回复的延迟/45s 互聊间隔算错（实测白等 38 秒）。现在按 msgId 存、回复时用 replyToMsgId 精确取，用完即删；
+     * 批次（人+机器人）的锚点优先选人发的最后一条（见 InboundMessageBatch#selectReplyAnchor）。
+     */
+    private final ConcurrentMap<String, TurnTiming> groupTurnTimings = new ConcurrentHashMap<>();
+    private record TurnTiming(long startedAt, boolean fromBot) {
+    }
     /** 群会话 → 最后一条群消息（含自己发出的/回声）时间：判断"群里安静了多久"（自己开话题用） */
     private final ConcurrentMap<String, Long> lastGroupEventAt = new ConcurrentHashMap<>();
     /** 群会话 → 上次发出群消息的时间（6s 最小发送间隔用） */
@@ -933,7 +937,7 @@ public class QqChannel implements ChatChannel {
         // 2026-12-16：对方机器人（旧插件/异常情况）把「[不回]」当普通消息发出来时——
         // 既不是真在说话，也不该进历史/触发小汐的 LLM/消耗额度；直接当没看见
         if (message.bot() && com.liche.qqagent.agent.SilentReply.isSilent(content)) {
-            log.debug("[qq] ignore bot silent-marker msg group={} member={} content={}",
+            log.info("[qq] ignore bot silent-marker msg group={} member={} content={}",
                     message.groupOpenid(), message.memberOpenid(), content);
             return;
         }
@@ -1026,8 +1030,8 @@ public class QqChannel implements ChatChannel {
                 groupOpenid, memberOpenid, content.length(), images.size(), payload.attachments().size(),
                 payload.voiceCount(), quote.content().length());
         lastGroupConversationId = conversationId;
-        groupTurnStartedAt.put(conversationId, System.currentTimeMillis());
-        groupTurnFromBot.put(conversationId, message.bot());
+        groupTurnTimings.put(msgId, new TurnTiming(System.currentTimeMillis(), message.bot()));
+        pruneTurnTimings();
         orchestrator.onInbound(groupHint == null || groupHint.isBlank() ? inbound : inbound.withGroupHint(groupHint));
     }
 
@@ -1964,14 +1968,8 @@ public class QqChannel implements ChatChannel {
      */
     private boolean sendProactive(String userId, String text, boolean markdown) {
         markGroupActivity(userId);
-        // 主动消息不是"某轮消息的回复"：不消费/不污染回合延迟状态（否则上一次选择不回留下的陈旧
-        // fromBot/开始时间会被这次发送吃掉，还会把 lastBotReplySentAt 记错 → 下一次回姐姐白等 45 秒）
-        skipTurnDelay.set(Boolean.TRUE);
-        try {
-            return outbound().sendProactive(userId, text, markdown);
-        } finally {
-            skipTurnDelay.remove();
-        }
+        // 主动消息（自己开话题/桥接）没有 replyToMsgId → postMessage 找不到回合计时 → 不走回合延迟（正确）
+        return outbound().sendProactive(userId, text, markdown);
     }
 
     private boolean proactiveQuotaAllows(String userId) {
@@ -2047,13 +2045,13 @@ public class QqChannel implements ChatChannel {
 
     // Sends a QQ message and optionally attaches the passive reply target.
     private String postMessage(String conversationId, String text, boolean markdown, String replyToMsgId) {
-        if (!Boolean.TRUE.equals(skipTurnDelay.get())) {
-            Long turnStartedAt = groupTurnStartedAt.remove(conversationId);
-            // 超过 2 分钟的 turn 状态一定是上一轮"选择不回"留下的陈旧值，不能拿来算这次的延迟
-            if (turnStartedAt != null) {
-                long age = System.currentTimeMillis() - turnStartedAt;
-                if (age >= 0 && age <= 120_000L) {
-                    waitHumanLikeDelay(conversationId, turnStartedAt);
+        if (replyToMsgId != null && !replyToMsgId.isBlank()
+                && QqMessages.isGroup(conversationId)) {
+            TurnTiming timing = groupTurnTimings.remove(replyToMsgId);
+            if (timing != null) {
+                long age = System.currentTimeMillis() - timing.startedAt();
+                if (age >= 0 && age <= 300_000L) {
+                    waitHumanLikeDelay(conversationId, timing);
                 }
             }
         }
@@ -2146,15 +2144,25 @@ public class QqChannel implements ChatChannel {
         return pool[java.util.concurrent.ThreadLocalRandom.current().nextInt(pool.length)];
     }
 
+    /** 清理没被消费的陈旧回合计时（选择不回/异常时留下的）；平时只在超过 200 条时清一次 */
+    private void pruneTurnTimings() {
+        if (groupTurnTimings.size() <= 200) {
+            return;
+        }
+        long cutoff = System.currentTimeMillis() - 300_000L;
+        groupTurnTimings.entrySet().removeIf(entry -> entry.getValue().startedAt() < cutoff);
+    }
+
     /**
      * 2026-12-15：群里回复前按随机目标（默认 3~10 秒）等一等，像真人打字。
      * 从触发消息到达开始算，生成已经花掉的时间会抵扣——生成慢就不额外等；只对本轮第一条发出的消息生效。
      */
-    private void waitHumanLikeDelay(String conversationId, long turnStartedAt) {
+    private void waitHumanLikeDelay(String conversationId, TurnTiming timing) {
         if (agentSettingsService == null || !QqMessages.isGroup(conversationId)) {
             return;
         }
-        boolean fromBot = Boolean.TRUE.equals(groupTurnFromBot.remove(conversationId));
+        long turnStartedAt = timing.startedAt();
+        boolean fromBot = timing.fromBot();
         long now = System.currentTimeMillis();
         int lo = agentSettingsService.groupReplyDelayMinSeconds();
         int hi = Math.max(lo, agentSettingsService.groupReplyDelayMaxSeconds());
@@ -2536,7 +2544,7 @@ public class QqChannel implements ChatChannel {
         lastGroupEventAt.clear();
         lastGroupSendAt.clear();
         lastBotReplySentAt.clear();
-        groupTurnFromBot.clear();
+        groupTurnTimings.clear();
         groupBotStreak.clear();
         replyWindow.clear();
         quoteCache.clear();

@@ -205,7 +205,11 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
   - **私聊→群"告状"已删（v7 用户要求）**：`groupPrivateChimePercent`、`maybeGroupChimeFromPrivate`、插件 `planPrivateChime`/模板全部删干净；小汐/知夏提示词里的"冒泡/告状"同步去掉。
   - **出站清洗**：统一去掉模型偶尔写出的 `<qqbot-at-user .../>` / `<@...>` 与半截 `[不回]` 标记（QQ 不渲染会漏成文本）；小汐 `localizeGroupMentions`、知夏 `group-pacing.sanitizeOutboundText`；整条 `[不回]` 静默（`SilentReply` / `isSilentReply`）。
   - **群历史含自己**：`QqChannel.postMessage` 发出成功后把 `小汐` 的群消息也写进 `GroupHistoryStore`（`[机器人] 小汐`）；私聊看群记录/跨边背景才完整。
-  - **知夏侧节奏 = 本地插件补丁** `deploy/dsh-qqbot-patch/`（`groupPacing` 中间件；配置在 `cordis.patch.yml` 的 `im-qqbot.config.groupPacing`）。**改插件 JS 必须完全退出 DSH 再重开**（实测：只热更新 config 不换 JS 模块 → 新提示词 + 旧 outbound → 知夏会把 `[不回]` 原样发群里）；插件升级后重跑 `apply.py`。知夏 `requireMention=false`、`historyLimit=20`。
+  - **知夏侧节奏 = 本地插件补丁** `deploy/dsh-qqbot-patch/`（`groupPacing` 中间件；配置在 `cordis.patch.yml` 的 `im-qqbot.config.groupPacing`）。**改插件 JS 必须完全退出 DSH 再重开**（只热更新 config 不换 JS 模块）；插件升级后重跑 `apply.py`。知夏 `requireMention=false`、`historyLimit=20`。
+  - **群聊回复不走 stream buffer（v7.3 关键）**：DSH 的 `OutboundBuffer.flush()` 会直接 `bot.sendMarkdown`，绕过 `send()` 里的延迟/`[不回]`/清洗；
+    `outbound.js appendChunk()` 已对 `scope==='group'` 直接 return，群聊统一走 `onMessage → send()`。**若又出现 `[不回]`/无延迟，先查这一处是否被插件升级覆盖**（重跑 apply.py + 重启 DSH）。
+  - **回合计时按 msgId（v7.3）**：`QqChannel.groupTurnTimings: msgId → TurnTiming(startedAt, fromBot)`；`postMessage` 用 `replyToMsgId` 精确取、用完即删；
+    混合批次锚点优先人发消息（`InboundMessageBatch.selectReplyAnchor`）；`lastBotReplySentAt` 只在真正回机器人时更新。
   - **小汐对旧插件兜底**：机器人发来的 `[不回]` 直接忽略（不进群历史/不触发 LLM/不扣额度）；`GroupHistoryStore`/群背景/跨边背景/桥接读取都过滤 `[不回]`。
   - **回合延迟状态**：`groupTurnStartedAt/groupTurnFromBot` 只给真正的回复用；主动消息（自己开话题/桥接）走 `skipTurnDelay` 不消费；`postMessage` 只接受 ≤2 分钟的 turn 状态；`lastBotReplySentAt` 只在真实回机器人时更新（防"静默回合陈旧状态 → 主动消息误记 → 下次回姐姐白等 45s"）。
   - **sayToUser** 是外部网络动作 → `EXTERNAL_ACTION`（60s 超时；QQ API 抖动 15.5s 时不再被 FAST 15s 误判"未确认"）。
