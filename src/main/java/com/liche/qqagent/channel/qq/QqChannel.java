@@ -536,9 +536,28 @@ public class QqChannel implements ChatChannel {
         tokenExpireAtMs = 0;
     }
 
+    /**
+     * 旧 socket 的关闭/失败回调要不要再触发一次重连。
+     *
+     * <p>2026-12-16：17:04 实测重连风暴——op7（QQ 要求重连）后正在连新 socket，旧 socket 的 4009/4902
+     * 关闭回调又把重连排了一次；然后旧连接被 `reset by resume` 关闭又排一次…… 8 秒内连了 3 次、
+     * 还多出一次"QQ gateway 解析失败"。规则：只有**当前 socket** 且**没有连接正在进行**时才重连；
+     * 被替换掉的旧 socket 回调、或连接进行中的回调，一律忽略。
+     */
+    static boolean shouldReconnectFromSocket(boolean currentSocket, boolean connectInFlight) {
+        return currentSocket && !connectInFlight;
+    }
+
     private void reconnect() {
         if (!running.get() || !reconnectPending.compareAndSet(false, true)) return;
         stopHeartbeat();
+        // 主动关掉旧 socket（reason=reconnect，不算异常）：别让旧连接和新连接同时收消息/重复回复。
+        // 它的 onClosed 会因"已被替换"被忽略，不会再排一次重连。
+        WebSocket stale = ws;
+        ws = null;
+        if (stale != null) {
+            try { stale.close(1000, "reconnect"); } catch (Exception ignored) { }
+        }
         new Thread(() -> {
             try {
                 Thread.sleep(reconnectDelayMillis);
@@ -617,15 +636,21 @@ public class QqChannel implements ChatChannel {
         @Override
         public void onClosed(WebSocket webSocket, int code, String reason) {
             lastGatewayEventAtMillis = System.currentTimeMillis();
-            if (QqChannel.this.ws == webSocket) QqChannel.this.ws = null;
-            log.warn("QQ WebSocket closed: code={} reason={}", code, reason);
+            boolean current = QqChannel.this.ws == webSocket;
+            if (current) QqChannel.this.ws = null;
             if (code == 1000 && ("client shutdown".equalsIgnoreCase(reason)
-                    || "shutdown".equalsIgnoreCase(reason))) {
+                    || "shutdown".equalsIgnoreCase(reason) || "reconnect".equalsIgnoreCase(reason))) {
+                log.info("QQ WebSocket closed: code={} reason={}", code, reason);
                 return;
             }
+            log.warn("QQ WebSocket closed: code={} reason={}", code, reason);
             if (code == 4004) {
                 log.error("QQ 鉴权失败：请检查 QQ 开放平台 IP 白名单（当前出口 IP）与 AppID/AppSecret");
                 running.set(false);
+                return;
+            }
+            if (!shouldReconnectFromSocket(current, connectLoopActive.get())) {
+                log.info("QQ 旧连接关闭回调（当前已有新连接/正在重连），忽略 code={} reason={}", code, reason);
                 return;
             }
             reconnect();
@@ -636,9 +661,14 @@ public class QqChannel implements ChatChannel {
             lastGatewayEventAtMillis = System.currentTimeMillis();
             apiErrorCount.incrementAndGet();
             recordApiError(t);
-            if (QqChannel.this.ws == webSocket) QqChannel.this.ws = null;
+            boolean current = QqChannel.this.ws == webSocket;
+            if (current) QqChannel.this.ws = null;
             closeResponse(response);
             log.warn("QQ WebSocket failure: {}", t.getMessage());
+            if (!shouldReconnectFromSocket(current, connectLoopActive.get())) {
+                log.info("QQ 旧连接失败回调（当前已有新连接/正在重连），忽略");
+                return;
+            }
             reconnect();
         }
     }

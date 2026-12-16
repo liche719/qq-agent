@@ -206,6 +206,8 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
   - **出站清洗**：统一去掉模型偶尔写出的 `<qqbot-at-user .../>` / `<@...>` 与半截 `[不回]` 标记（QQ 不渲染会漏成文本）；小汐 `localizeGroupMentions`、知夏 `group-pacing.sanitizeOutboundText`；整条 `[不回]` 静默（`SilentReply` / `isSilentReply`）。
   - **群历史含自己**：`QqChannel.postMessage` 发出成功后把 `小汐` 的群消息也写进 `GroupHistoryStore`（`[机器人] 小汐`）；私聊看群记录/跨边背景才完整。
   - **知夏侧节奏 = 本地插件补丁** `deploy/dsh-qqbot-patch/`（`groupPacing` 中间件；配置在 `cordis.patch.yml` 的 `im-qqbot.config.groupPacing`）。**改插件 JS 必须完全退出 DSH 再重开**（只热更新 config 不换 JS 模块）；插件升级后重跑 `apply.py`。知夏 `requireMention=false`、`historyLimit=20`。
+  - **WS 重连（v7.6）**：`QqChannel.shouldReconnectFromSocket(current, connectInFlight)`——只有当前 socket 且无连接进行中才重连；旧 socket 回调忽略；`reconnect()` 先 `close(1000,"reconnect")` 旧 socket。别退回"任何关闭都 reconnect"（会重连风暴）。
+  - **余额**：小汐（`.env` `LLM_API_KEY`）和知夏（DSH `.credentials.yaml` `DEEPSEEK_API_KEY`）**共用同一把 key / 同一个 DeepSeek 账号**——两边一起花余额；2026-12-16 18:22 只剩 0.39 元。查余额：`curl -H "Authorization: Bearer $LLM_API_KEY" https://api.deepseek.com/user/balance`。见底两边都会 402。
   - **提前发第一句（v7.5）**：`AgentLoop.firstFlushableBoundary` 要求**句末标点后已有非空白内容**才提前发；否则"整条就一句"会被当成 silent → 多叫一轮模型续写（多花钱 + 第二轮 assistant 无 reasoning_content 时可能 HTTP 400 + 用户多收报错）。改动这段逻辑务必保留该条件与单测。
   - **余额/上游 402**：DeepSeek 余额耗尽会返回 HTTP 402 → 小汐按设计回"模型账户余额不足…"并推告警，恢复后自动推"运维恢复"；`/api/admin/balance` 可看今日花费与是否可用，DeepSeek 余额用 `.env` 里的 `LLM_API_KEY` 查 `/user/balance`。
   - **设置面板（v7.4）**：**没有「恢复默认」按钮**（用户要求：防误触；单字段/整组都删了）；保存前有二次确认（列出改动项）；模型页思考强度、定时任务 创建/暂停恢复/立即执行 也有确认。

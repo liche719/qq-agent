@@ -408,7 +408,9 @@ public class AgentOrchestrator {
         long t3 = System.currentTimeMillis();
         messageBatcher.submit(msg, this::enqueueBatch);
         long total = System.currentTimeMillis() - t0;
-        if (total > 500) {
+        // 2026-12-16：阈值 500ms → 1500ms。正常 Redis/DB 抖动下 0.6~1.0s 很常见（实测 6 次/2.7h），
+        // 全打 WARN 只是噪音；真正卡住（2.9s/3.8s 那种）仍会报。
+        if (total > 1500) {
             log.warn("入站处理偏慢 user={} total={}ms idempotency={}ms getUser={}ms touch={}ms",
                     msg.userId(), total, t1 - t0, t2 - t1, t3 - t2);
         }
