@@ -70,7 +70,7 @@
   非代码问题；但余额只剩 9.85 元（今天已花 1.10 元），注意及时充值/盯 `HTTP 402` 告警。
 - **v7.4 首次部署失败**：Docker build 里 Maven 解析 `spring-boot-starter-parent` 失败（Maven Central 网络抖动，非代码问题；ci 单测是过的）。
   已 `gh run rerun 49732913147 --failed` 重跑（排队中/进行中）；本次 v7.5 推送会排在其后部署（`cancel-in-progress: false`，不会互相回滚）。
-- 测试：全量 620 通过（2 skipped）；提交 `PENDING`
+- 测试：全量 620 通过（2 skipped）；提交 `e7f9af6`
 
 ### 设置面板 v7.4：去掉所有「恢复默认」按钮 + 提示词改为默认提示词 + 修改二次确认（2026-12-16 14:1x）
 - **事故**：用户在前端误点「恢复默认」，`persona`/`ownerTitle` 覆盖行被删 → 面板人设变空（运行时会回落到档案/默认，`groupPrompt` 未丢）；
