@@ -206,6 +206,8 @@ curl -sk -H 'X-Agent-Admin-Key: <口令>' https://127.0.0.1/api/admin/overview  
   - **出站清洗**：统一去掉模型偶尔写出的 `<qqbot-at-user .../>` / `<@...>` 与半截 `[不回]` 标记（QQ 不渲染会漏成文本）；小汐 `localizeGroupMentions`、知夏 `group-pacing.sanitizeOutboundText`；整条 `[不回]` 静默（`SilentReply` / `isSilentReply`）。
   - **群历史含自己**：`QqChannel.postMessage` 发出成功后把 `小汐` 的群消息也写进 `GroupHistoryStore`（`[机器人] 小汐`）；私聊看群记录/跨边背景才完整。
   - **知夏侧节奏 = 本地插件补丁** `deploy/dsh-qqbot-patch/`（`groupPacing` 中间件；配置在 `cordis.patch.yml` 的 `im-qqbot.config.groupPacing`）。**改插件 JS 必须完全退出 DSH 再重开**（只热更新 config 不换 JS 模块）；插件升级后重跑 `apply.py`。知夏 `requireMention=false`、`historyLimit=20`。
+  - **提前发第一句（v7.5）**：`AgentLoop.firstFlushableBoundary` 要求**句末标点后已有非空白内容**才提前发；否则"整条就一句"会被当成 silent → 多叫一轮模型续写（多花钱 + 第二轮 assistant 无 reasoning_content 时可能 HTTP 400 + 用户多收报错）。改动这段逻辑务必保留该条件与单测。
+  - **余额/上游 402**：DeepSeek 余额耗尽会返回 HTTP 402 → 小汐按设计回"模型账户余额不足…"并推告警，恢复后自动推"运维恢复"；`/api/admin/balance` 可看今日花费与是否可用，DeepSeek 余额用 `.env` 里的 `LLM_API_KEY` 查 `/user/balance`。
   - **设置面板（v7.4）**：**没有「恢复默认」按钮**（用户要求：防误触；单字段/整组都删了）；保存前有二次确认（列出改动项）；模型页思考强度、定时任务 创建/暂停恢复/立即执行 也有确认。
     提示词默认值 = 当前知汐人设/群聊补充（`application.yml` 的 `qq.persona` / `qq.group-prompt`；`AgentSettingsService#defaultPersona`）；`docker-compose.remote.yml` 不传空 `QQ_GROUP_PROMPT`（会盖掉默认）。覆盖行被删也不会丢提示词。
   - **群聊回复不走 stream buffer（v7.3 关键）**：DSH 的 `OutboundBuffer.flush()` 会直接 `bot.sendMarkdown`，绕过 `send()` 里的延迟/`[不回]`/清洗；

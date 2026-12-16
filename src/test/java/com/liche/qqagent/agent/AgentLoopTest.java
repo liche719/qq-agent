@@ -119,4 +119,30 @@ class AgentLoopTest {
         assertNull(loop.downloadImageAsDataUrl("data:text/html;base64,PGgxPk5vPC9oMT4="));
         assertNull(loop.downloadImageAsDataUrl("data:image/png;base64,MTIzNDU="));
     }
+
+    @Test
+    void firstSentenceIsNotEarlyFlushedWhenItIsTheWholeReply() {
+        // 2026-12-16 线上：55 字整条回复恰好以句号收尾 → 被提前整条发出 → 剩余为空被当"没说话"再叫一轮模型
+        // → 第二轮 assistant 没 reasoning_content 撞 HTTP 400，用户多收到一条续写 + 一句报错。
+        String whole = "姐姐这个说得细，我查到的只是剧透没实锤，那这句话就听姐姐的，哥伦比娅管月亮不管生死。";
+        assertTrue(whole.length() >= 40, "用例本身要够长才会走到提前发判定");
+        assertEquals(-1, AgentLoop.firstFlushableBoundary(whole), "整条回复只有这一句（句号在末尾）时不该提前发");
+
+        String withMore = whole + "我先去把剧情看完，回头再跟你细说。";
+        assertEquals(whole.length(), AgentLoop.firstFlushableBoundary(withMore), "后面还有实质内容时才提前发第一句");
+    }
+
+    @Test
+    void firstSentenceBoundaryRequiresRealContentAfterIt() {
+        String sentence = "姐姐这个说得细，我查到的只是剧透没实锤，那这句话就听姐姐的，哥伦比娅管月亮不管生死。";
+        assertTrue(sentence.length() >= 40, "用例本身要够长才会走到提前发判定");
+        assertEquals(-1, AgentLoop.firstFlushableBoundary(sentence + "   "), "边界后只有空白也不算有下文");
+        assertEquals(sentence.length(), AgentLoop.firstFlushableBoundary(sentence + "那"),
+                "边界后哪怕只到一个字，也说明后面还有话");
+        assertEquals(-1, AgentLoop.firstFlushableBoundary("[不回] 姐姐这个说得细，我查到的只是剧透，没实锤。后面还有"),
+                "带 [不回] 前缀的不能提前发半截");
+        assertEquals(-1, AgentLoop.firstFlushableBoundary("短句。"), "太短不拆");
+        assertEquals(-1, AgentLoop.firstFlushableBoundary("第一句里面带 ||| 分隔符，所以不能提前发出去。后面还有内容呢，再补几个字凑够长度吧。"),
+                "带 ||| 不能提前发");
+    }
 }

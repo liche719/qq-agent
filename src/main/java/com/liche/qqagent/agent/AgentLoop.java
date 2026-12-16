@@ -981,6 +981,50 @@ public class AgentLoop {
 
 
     /**
+     * 「第一句」可提前发送的结束位置（不含末尾）；返回 -1 表示现在不该提前发。
+     *
+     * <p><b>2026-12-16 修</b>：原来只要第一句凑够字数 + 句末标点就发，**哪怕第一句就是整条回复**。
+     * 这样剩余文本为空 → 本轮被当成"既没调工具也没说话"（silent）→ 循环再叫一次模型续写：
+     * 多花一轮钱，第二轮还容易撞上上游的 reasoning_content 校验（11:39 实测 HTTP 400），
+     * 用户先收到第一句、再收到一条续写、最后还收到一句报错。
+     * 现在要求**边界后面已经有实质内容**才提前发；"整条就一句"的短回复不拆，正常整条发出。
+     */
+    static int firstFlushableBoundary(String text) {
+        if (text == null || text.length() < 40) {
+            return -1;
+        }
+        // 群聊"选择不回"用 [不回] 标记——已经出现这个标记就别提前发半截（等整条结束再判断）
+        if (SilentReply.looksSilentPrefix(text)) {
+            return -1;
+        }
+        int boundary = -1;
+        for (int index = 15; index < text.length(); index++) {
+            char ch = text.charAt(index);
+            if (ch == '。' || ch == '！' || ch == '？' || ch == '\n' || ch == '!' || ch == '?') {
+                boundary = index + 1;
+                break;
+            }
+        }
+        if (boundary < 0) {
+            return -1;
+        }
+        String first = text.substring(0, boundary).trim();
+        if (first.length() < 15) {
+            return -1;
+        }
+        // 2026-11-01：第一句里带「|||」就不要提前发——分隔符是拆气泡的内部约定，
+        // 提前发出去会把标记直接露给用户（他实测看到过）。让最终回复走 ReplySplitter 统一处理。
+        if (first.contains("|||")) {
+            return -1;
+        }
+        // 2026-12-16：边界后面还没有实质内容（刚好句末 / 只有空白）→ 先不发；等真有下文的字符到了再发。
+        if (text.substring(boundary).isBlank()) {
+            return -1;
+        }
+        return boundary;
+    }
+
+    /**
      * 边生成边发第一句（2026-10-29）。
      *
      * <p><b>为什么</b>：首 token 3~4 秒就到了，但用户要等整条回复生成完（长回复 10 秒以上）才看到东西。
@@ -992,33 +1036,14 @@ public class AgentLoop {
      */
     private void maybeFlushFirstSentence(String text, java.util.concurrent.atomic.AtomicInteger flushed,
                                          String userId) {
-        if (flushed.get() > 0 || text == null || text.length() < 40) {
+        if (flushed.get() > 0) {
             return;
         }
-        // 2026-12-16 v7：群聊"选择不回"用 [不回] 标记——已经出现这个标记就别提前发半截（等整条结束再判断）
-        if (SilentReply.looksSilentPrefix(text)) {
-            return;
-        }
-        int boundary = -1;
-        for (int index = 15; index < text.length(); index++) {
-            char ch = text.charAt(index);
-            if (ch == '。' || ch == '！' || ch == '？' || ch == '\n' || ch == '!' || ch == '?') {
-                boundary = index + 1;
-                break;
-            }
-        }
+        int boundary = firstFlushableBoundary(text);
         if (boundary < 0) {
             return;
         }
         String first = text.substring(0, boundary).trim();
-        if (first.length() < 15) {
-            return;
-        }
-        // 2026-11-01：第一句里带「|||」就不要提前发——分隔符是拆气泡的内部约定，
-        // 提前发出去会把标记直接露给用户（他实测看到过）。让最终回复走 ReplySplitter 统一处理。
-        if (first.contains("|||")) {
-            return;
-        }
         String outcome = TurnProgress.emit(first);
         if (outcome == null || !outcome.startsWith("已经发出去")) {
             log.debug("提前发送第一句失败（退回整条发） user={} reason={}", userId, outcome);

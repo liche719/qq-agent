@@ -57,6 +57,21 @@
 - 测试：`SilentReplyTest`、`ChatBridgeServiceTest`、群聊 `[不回]` 编排测试、Governor 重写；全量 617 通过（2 skipped）；提交 `1c83fad`；前端 build 通过。
 - 备注：回不回真的交给 LLM——两边都判断不该回时群里可能没人回（符合"不回复也行"）；起手句仍是代码模板。
 
+### 群聊 v7.5：提前发第一句把整条回复发完 → 多叫一轮模型 + HTTP 400；402 余额耗尽；v7.4 首次部署失败重跑（2026-12-16 15:2x）
+- **14:39 群聊 HTTP 400 `reasoning_content must be passed back` + 用户多收到一条续写和一句报错**：
+  根因不是 reasoning 回传本身，而是**「提前发送第一句」把整条回复一次性发出**：55 字回复恰好只在末尾有一个句号 →
+  `maybeFlushFirstSentence` 把 55 字整条提前发掉 → 剩余为空 → 本轮被当成"既没调工具也没说话"（silent）→ 循环**再叫一次模型**续写 66 字
+  → 又整条提前发掉 → 再叫第三次 → 这次 messages 里带着「有 reasoning_content 的 round0 + 没有的 round1」，
+  撞上上游校验 HTTP 400 → 兜底成"出错了"发出。用户因此看到：正常第一句 + 正常续写 + 报错。
+  修：新增 `AgentLoop.firstFlushableBoundary`——只有**边界后面已经有实质内容**（非空白）才提前发第一句；
+  "整条就一句"的短回复不拆，正常整条发出（不再多一轮、不再续写、不再 400）。新增 AgentLoopTest 断言（整条单句 / 边界后空白 / 边界后一个字 / [不回] 前缀 / `|||`）。
+- **15:14 群任务连续失败 `HTTP 402 Insufficient Balance`**（4 个任务）：DeepSeek 账户余额耗尽（小汐按设计回"模型账户余额不足…"并推告警）。
+  约 15:16 余额恢复（DeepSeek 余额 9.85 元、is_available=true），之后调用正常；15:17:28 已推"运维恢复"告警。
+  非代码问题；但余额只剩 9.85 元（今天已花 1.10 元），注意及时充值/盯 `HTTP 402` 告警。
+- **v7.4 首次部署失败**：Docker build 里 Maven 解析 `spring-boot-starter-parent` 失败（Maven Central 网络抖动，非代码问题；ci 单测是过的）。
+  已 `gh run rerun 49732913147 --failed` 重跑（排队中/进行中）；本次 v7.5 推送会排在其后部署（`cancel-in-progress: false`，不会互相回滚）。
+- 测试：全量 620 通过（2 skipped）；提交 `PENDING`
+
 ### 设置面板 v7.4：去掉所有「恢复默认」按钮 + 提示词改为默认提示词 + 修改二次确认（2026-12-16 14:1x）
 - **事故**：用户在前端误点「恢复默认」，`persona`/`ownerTitle` 覆盖行被删 → 面板人设变空（运行时会回落到档案/默认，`groupPrompt` 未丢）；
   已立刻把 `ownerTitle=哥哥`、`persona`(513 字)、`groupPrompt`(809 字) 重新写回生产并核对 DB。
